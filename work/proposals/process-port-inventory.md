@@ -1,7 +1,7 @@
 # Proposal: processes and listening ports in the agent inventory
 
-Status: **draft, waiting for owner decisions**. Nothing here is in the spec yet; no code may be written until the owner
-approves it and the spec files are updated.
+Status: **approved by the owner 2026-12-10 (all recommendations, D1–D7 and Q1–Q3; see `work/decisions.md`)**. Not yet in the spec; no code may be written until
+the spec files are updated.
 Date: 2026-12-10. Requested by the owner ("option 2": inventory data, searchable across the fleet).
 
 The spec (TS §3.4) defines the inventory as `os_info` and the `dpkg` list only. This proposal adds two more data sets:
