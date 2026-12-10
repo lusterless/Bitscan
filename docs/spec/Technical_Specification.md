@@ -906,11 +906,11 @@ CREATE TABLE os_info (
   ip_addresses    INET[],
   uptime_s        BIGINT,
   raw             JSONB NOT NULL,   -- at most 256 KB
+  collected_at    TIMESTAMPTZ NOT NULL,
   processes_reported_at TIMESTAMPTZ,       -- null: never reported (agent older than 0.7.0)
   sockets_reported_at   TIMESTAMPTZ,
   processes_truncated   BOOLEAN NOT NULL DEFAULT false,
-  sockets_truncated     BOOLEAN NOT NULL DEFAULT false,
-  collected_at    TIMESTAMPTZ NOT NULL
+  sockets_truncated     BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE TABLE package (
@@ -942,9 +942,9 @@ CREATE TABLE inventory_snapshot (
   package_count INTEGER NOT NULL,
   added         JSONB NOT NULL DEFAULT '[]',
   removed       JSONB NOT NULL DEFAULT '[]',
+  collected_at  TIMESTAMPTZ NOT NULL,
   sockets_added   JSONB NOT NULL DEFAULT '[]',   -- [{protocol, address, port}]
-  sockets_removed JSONB NOT NULL DEFAULT '[]',
-  collected_at  TIMESTAMPTZ NOT NULL
+  sockets_removed JSONB NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE agent_listen_socket (       -- current state, replaced on upload (§3.4)
