@@ -2879,3 +2879,238 @@ Anything red at L4 or L5 goes back to `main` and the user. The lead neither merg
 | TS §8.3 (end to end) | L4 | Covered by the hand-run `e2e.yml` |
 | TS §8.5 (CIS control numbers) | TASK-263 note only | **Open for the user** (#111); ships with the note |
 | CLAUDE.md out of scope and owner decisions | none | Nothing planned: no signing, APT repository, approval workflow or ad-hoc command |
+
+## M12 process and socket inventory
+
+Planned 2026-12-10 (planner-m12) on `main` at release 0.6.0, after the owner decision of 2026-12-10 (`work/decisions.md`, last row) was written into the spec. Consistency pass done: every TASK links a REQ and every REQ has a TASK or is a named test requirement; waves are file-disjoint; every task is within 5 files and about 200 hand-written lines; the spine is acyclic; no gate is lowered. Summary for the user: `work/plans/M12-breakdown.md`.
+
+Scope: REQ-293 to REQ-316 in `work/requirements.md`. In this section `bm/` means `manager/bitscan_manager/`, `ag/` means `agent/` and `wb/` means `web/src/`.
+
+**One migration (`m0009`), one agent lint exception (PD-52), no unit, `.deb` permission, runner, capread or helper change, no new dependency** (`golang.org/x/sys/unix` is already linked by `bitscan-agent` since 0.6.0, decisions 2026-11-24). Six user operations are added, all TS §6.2 routes; the agent contract gains two optional inventory members and the heartbeat `server_version`. Every open item (#156 to #166, PD-52 to PD-57) carries a proposed answer in `work/open-questions.md` ("M12"). **#156 blocks TASK-264 and PD-52 blocks TASK-274**; nothing else in W1 waits on an answer except the items named per task.
+
+Rules every M12 task follows:
+- **Never read `/proc/<pid>/cmdline` or `environ`** (TS §3.4 L242, §8.3 L1537). The process collector reads only through an injected `fs.FS` (so a recording filesystem can prove which paths were opened); no non-test file under `ag/internal/inventory` or `ag/internal/agent` contains the strings `cmdline` or `environ`.
+- **Pull-only and unprivileged** (security invariants): no listening socket, no new outbound connection, no process start, no capability, no change to `bitscan-agent.service`. The one new kernel interface is the PD-52 netlink socket in `ag/internal/inventory/sockdiag_linux.go`.
+- **Mandatory** (TS §1.1 G2): no setting, route, role, agent key or environment variable that disables or reduces either source.
+- **Missing is not null** (TS §6.5 L1416): both the Go encoder and the Python decoder keep three states per member; missing and null both leave the host's rows, `*_reported_at` and `*_truncated` untouched.
+- **Gate in both directions** (TS §3.3 L207, §6.5 L1377, L1416): the manager sends `server_version` only to agents ≥ 0.7.0; the agent sends the members only after an answer with `server_version` ≥ 0.7.0.
+- `api → services → repositories`; route modules import no repository; parameterised SQL only (ruff S608); RE2 only. Go: errors wrapped with `%w`, `context.Context` through every collection, no CGO. No log line carries a process or socket list or a token.
+- **Reuse, don't change:** M5 `services/packages/csv_export.py` (`escape_cell`, `write_csv`) and `query.py` host-filter parsing (imported); M2 `require_role`, `page_params`, `encode_cursor`/`decode_cursor`; `services/agents/versions.py` `compare` (extended, not changed). A task that must change any other frozen file stops and goes to the lead.
+- Testing by risk (user, 2026-10-25): full rigor for every agent task, the migration, decode, ingest and the read paths that decide who sees what; the UI and docs tasks are tested and reviewed per wave. Clock control only, never sleeps. Implementers check `work/reviews/builder-checklist.md` before every hand-off.
+
+### M12 design notes (for the tasks with real design risk)
+
+Written out in `work/plans/M12-breakdown.md` §3 (interfaces, edge cases, spec quotes):
+- **D1 agent socket collection** (TASK-268, 274): pure codec of `inet_diag_req_v2` and `inet_diag_msg` with `encoding/binary` (four dumps: AF_INET and AF_INET6 × TCP with state mask `1<<TCP_LISTEN`, UDP with `1<<TCP_CLOSE`), plus a Linux transport that opens one `AF_NETLINK`/`NETLINK_SOCK_DIAG` datagram socket, sends with `Sendto` to the kernel (pid 0), reads until `NLMSG_DONE`, honours the context deadline and closes. No bind, connect or listen. Non-Linux builds get a stub that returns `ErrUnsupported`.
+- **D2 agent process collection** (TASK-269): walk numeric entries of an `fs.FS` rooted at `/proc`; per pid open `stat`, `status`, `cgroup` only; boot time from `/proc/stat` `btime`, tick rate from `/proc/self/auxv` `AT_CLKTCK` (fallback 100); kernel threads per #163 (g); systemd unit per #164; vanished pids skipped.
+- **D3 tri-state members** (TASK-265, 267, 271): Go type with `Absent`, `Failed`, `Present` and a custom `MarshalJSON` used with a struct-level encoder so `Absent` drops the key; Python uses `model_fields_set` to tell missing from `None`.
+- **D4 ingest and socket history** (TASK-272, 276): in the upload transaction, read the stored socket key set, replace rows (upsert by primary key keeping `first_seen_at`, delete the rest; processes delete-and-insert), set the `os_info` columns, then write one snapshot if `list_sha256` changed or the socket key set changed (not on the first report, #157). Package view reads the latest snapshot with a package change, the sockets route the latest with a socket change (#159).
+- **D5 contract first** (TASK-265, 270; PD-55, as PD-48): both contracts and `openapi.json` are fixed in W1–W2; route handlers answer 501 after their auth dependency until TASK-280 fills them.
+
+### M12 tasks
+
+| TASK | Title | REQ links | Area | Owner | Risk / approvals | Files expected | Depends on | Est. LOC | Acceptance test |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TASK-264 | Migration `m0009`: `agent_listen_socket`, `agent_process`, their indexes, the four `os_info` columns, the two `inventory_snapshot` columns, UPDATE and DELETE grants for `bitscan_app` on the two tables | REQ-293, REQ-310 | manager | impl-manager-a | **high**; one approval + lead's second look (PD-53) | `bm/db/migrations/versions/m0009_process_socket_inventory.py` | none; **#156 (blocking)** | 90 | On a freshly migrated database G19 is green against the TS §5.2 block, the REQ-293 (2) grant probes hold, and an upgrade from an `m0008` database with data keeps every `os_info` and `inventory_snapshot` row with the new columns at their defaults. |
+| TASK-265 | Agent-route contract (manager): socket and process item models with the column bounds, member models keeping missing vs null, `InventoryBody` extension, `HeartbeatResponse.server_version`; `versions.sends_server_version()`; heartbeat service fills it; `openapi.json` re-exported | REQ-294, REQ-295, REQ-296, REQ-309 | manager | impl-manager-b | **high**; **two approvals** (agent routes, PD-53) | `bm/api/agent/schemas.py`, `bm/services/agents/versions.py`, `bm/services/agents/heartbeat.py`, `manager/openapi.json` | none; #162, #165, PD-55 | 150 (+1 generated) | Heartbeat integration gives REQ-294 (1); the shared contract fixtures of REQ-295 (1) and REQ-294 (2) pass in Python; each REQ-296 (2) field case is refused by the model; G6 is green. |
+| TASK-266 | Search query parsing and CSV (pure): `SocketQuery` and `ProcessQuery` from query parameters with every 400 rule, address modes, port ranges, `group_by`, cursor scope; CSV headers and rows through `escape_cell`; the 100,000-row cap constant | REQ-306, REQ-307, REQ-308 | manager | impl-manager-a | medium | `bm/services/packages/hostdata_query.py` | none (M5 `query.py`, `csv_export.py`, imported); #160 | 180 | Unit: every REQ-306 (3) and REQ-307 (3) case raises the 400 error, valid combinations parse to the expected filter values, and REQ-308 (1) holds for every column of both CSVs. |
+| TASK-267 | Agent wire types: `ListenSocketItem`, `ProcessItem`, the tri-state member type (absent, failed → `null`, present) and its JSON encoding; `HeartbeatResponse.ServerVersion` optional; strict decode accepts it and still refuses other unknown keys | REQ-295, REQ-303 | agent | impl-agent | **high**; **two approvals** (TS §8.2 agent) | `ag/internal/agent/wire/wire.go`, `ag/internal/agent/wire/decode.go` | none; #162, #165 | 120 | The Go contract suite passes the shared fixtures of REQ-295 (1) and REQ-294 (2); an absent member is not a key in the JSON, a failed one encodes `null`; the heartbeat decoder accepts `server_version` and refuses `"command"`. |
+| TASK-268 | `sock_diag` codec (pure): request building for the four dumps, reply parsing (multi-part, `NLMSG_DONE`, `NLMSG_ERROR`, short messages), filter (TCP LISTEN, UDP UNCONN with port ≠ 0), canonical address text, order and truncation at 2,000 | REQ-299, REQ-301 | agent | impl-agent | **high**; **two approvals** | `ag/internal/inventory/sockdiag.go` | none; #162, #163 (e) | 190 | Unit on recorded reply bytes: REQ-299 (1) and REQ-301 hold, and a fuzz run of the parser on random bytes neither panics nor returns items from a malformed message. |
+| TASK-269 | Process collector over `fs.FS`: `stat`, `status`, `cgroup` per pid, boot time and tick rate, kernel-thread exclusion, systemd unit from the cgroup path, order and truncation at 5,000 | REQ-300, REQ-301 | agent | impl-agent | **high**; **two approvals** | `ag/internal/inventory/procs.go`, `ag/internal/inventory/cgroupunit.go` | none; #163, #164 | 190 | On a fixture tree REQ-300 (1) and REQ-301 hold, and with a recording filesystem REQ-300 (2) holds (a planted `cmdline` read is red). |
+| TASK-270 | User-route contract: `GET /agents/{id}/processes`, `/agents/{id}/sockets`, `/sockets/search`, `/sockets/search.csv`, `/processes/search`, `/processes/search.csv` declared with final parameters, viewer auth and response models; handlers answer 501 after auth; routers registered; `openapi.json` re-exported | REQ-305, REQ-306, REQ-307, REQ-308, REQ-309 | manager | impl-manager-a | **high**; one approval + lead's second look (PD-55) | `bm/api/user/host_inventory.py`, `bm/api/user/hostdata_search.py`, `bm/api/user/__init__.py`, `manager/openapi.json` | TASK-265 (document), TASK-266 (query models); #160, #161 | 190 (+1 generated) | G6 green and the document holds exactly the six operations with the #160 and #161 parameters and models; a viewer gets 501, no token 401, a `bsa_` token 401; G34 lists them as viewer routes. |
+| TASK-271 | Inventory decode: members carried as three states into `DecodedInventory`; count limits (5,000 / 2,000) and duplicate keys refused with 422 and the existing refusal audit | REQ-295, REQ-296 | manager | impl-manager-b | **high**; **two approvals** (agent route, PD-53) | `bm/services/inventory/decode.py` | TASK-265; #162 | 110 | Unit and property: REQ-295 (2) and REQ-296 (1), (3), (4) hold; the existing decode suite still passes. |
+| TASK-272 | Hostdata repository: replace sockets (upsert keeping `first_seen_at`, delete the rest) and processes; set `*_reported_at` and `*_truncated`; read the stored socket key set; latest snapshot with a package change and with a socket change; host pages for both tables | REQ-297, REQ-298, REQ-305, REQ-313 | manager | impl-manager-b | **high** | `bm/repositories/hostdata.py` | TASK-264; #158, #159, #161 | 190 | PostgreSQL as `bitscan_app`: each method does exactly what its docstring states on owner-written rows (REQ-297 (1), (4) at repository level), a spy sees writes only to the two tables and the four `os_info` columns, and G1 is red on a planted f-string. |
+| TASK-273 | Search repository: socket and process searches with every filter, both `group_by` forms, keyset cursors, never-reported hosts left out; capped count and stream for CSV | REQ-306, REQ-307, REQ-308, REQ-313 | manager | impl-manager-a | medium | `bm/repositories/hostdata_search.py` | TASK-264, TASK-266; #160 | 200 | PostgreSQL as `bitscan_app`: REQ-306 (1), (2) and REQ-307 (1), (2), (5) hold at repository level, a spy sees SELECT only, and G1 is red on a planted f-string. |
+| TASK-274 | Netlink transport and the lint exception: `AF_NETLINK`/`NETLINK_SOCK_DIAG` socket, send, receive loop, deadline from `ctx`, close; non-Linux stub; one path-scoped forbidigo exclusion for `unix.Socket` in this file only | REQ-299, REQ-304 | agent | impl-agent | **high**; **two approvals** + lead's second look (PD-52) | `ag/internal/inventory/sockdiag_linux.go`, `ag/internal/inventory/sockdiag_other.go`, `ag/.golangci.yml` | TASK-268; **PD-52 (blocking)** | 130 | On the Linux CI runner REQ-299 (2) and (4) hold (and (3) in the root step), golangci-lint is green, and a planted `unix.Bind` or a second `unix.Socket` elsewhere in the agent is red. |
+| TASK-275 | Agent collection and body: socket and process sources behind an interface, failure → `null` plus the `raw.errors` key, uid → user name from `/etc/passwd`, `BuildBody` with the members when asked | REQ-299, REQ-300, REQ-301, REQ-302 | agent | impl-agent | **high**; **two approvals** | `ag/internal/inventory/body.go`, `ag/internal/inventory/users.go`, `ag/internal/inventory/hostdata.go` | TASK-267, TASK-268, TASK-269; #163 (d), (h) | 170 | With fake sources REQ-302 (1) and (4) hold; a passwd fixture maps uids to names, an unknown uid and a 65-byte name give null; the body without the members is byte-identical to the 0.6.0 body for the same input. |
+| TASK-276 | Ingestion: pure socket-set diff and the per-member plan (present, null, missing); `ingest` calls the hostdata repository in the upload transaction and writes the snapshot when packages or sockets changed; `insert_snapshot` gets the socket columns | REQ-297, REQ-298 | manager | impl-manager-b | **high**; **two approvals** (agent route, PD-53) | `bm/services/inventory/hostdata.py`, `bm/services/inventory/ingest.py`, `bm/services/inventory/upload.py`, `bm/repositories/inventory.py` | TASK-271, TASK-272; #157, #158 | 190 | Through `PUT /agent/{id}/inventory` on PostgreSQL: REQ-297 (1)–(6) and REQ-298 (1)–(4), (6) hold, and the M3 and M6 inventory suites pass except the one PD-57 row. |
+| TASK-277 | Agent gate and loop wiring: the latest heartbeat answer's `server_version` kept in memory; the version comparison; scheduled and dpkg-triggered uploads pass the gate and the real sources to `BuildBody` | REQ-302, REQ-303 | agent | impl-agent | **high**; **two approvals** | `ag/internal/agent/loops/heartbeat.go`, `ag/internal/agent/loops/inventory.go`, `ag/internal/agent/loops/servergate.go` | TASK-267, TASK-274, TASK-275; #165 | 130 | Fake-manager tests: REQ-303 (1) and REQ-302 (2) hold; on Linux the canary run of REQ-300 (3) passes; `TestNoOtherJobSourceStatic` stays green. |
+| TASK-278 | Host views and search service: host pages with reported time, truncated and `added` marks; search and CSV in one read-only snapshot with the cap; the host package view switched to the latest snapshot with a package change | REQ-298, REQ-305, REQ-306, REQ-307, REQ-308 | manager | impl-manager-a | medium | `bm/services/packages/hostdata_read.py`, `bm/services/agents/fleet.py` | TASK-272, TASK-273; #159, #161 | 180 | PostgreSQL service-level: REQ-305 (1), (2), REQ-308 (2), (3) and REQ-298 (5) hold, and the M5 host-detail suite passes. |
+| TASK-279 | Web: regenerate `schema.d.ts` from the TASK-270 document; `ReportedNotice` (last reported time, "Not reported by this agent version", truncated notice) | REQ-309, REQ-311 | web | impl-web | low (batched) | `wb/api/schema.d.ts`, `wb/components/ReportedNotice.tsx` | TASK-270 | 60 (+1 generated) | G16 green, `npm run typecheck` passes, and component tests show the three states of `ReportedNotice` as plain text. |
+| TASK-280 | Routes: fill the six handlers (cursor scopes, problem mapping, CSV response with `Content-Disposition`) on TASK-278 | REQ-305, REQ-306, REQ-307, REQ-308, REQ-313 | manager | impl-manager-a | **high**; one approval + user's second look (PD-53) | `bm/api/user/host_inventory.py`, `bm/api/user/hostdata_search.py` | TASK-270, TASK-278 | 150 | Through the API on PostgreSQL: REQ-305 (1)–(5), REQ-306 (3)–(5), REQ-307 (3), (4), REQ-308 (2), (3) and REQ-313 (2) hold, and `openapi.json` is unchanged (G6). |
+| TASK-281 | Host page tabs "Processes" and "Listening ports" | REQ-311 | web | impl-web | low (batched; plain-text rows planted) | `wb/screens/HostProcesses.tsx`, `wb/screens/HostSockets.tsx`, `wb/screens/HostDetail.tsx` | TASK-279 | 190 | UI tests with the mocked client: REQ-311 (1)–(3) hold. |
+| TASK-282 | Fleet search screens: Ports and Processes (filters, group views, paging, CSV through the client) | REQ-312 | web | impl-web | low (batched) | `wb/screens/SocketSearch.tsx`, `wb/screens/ProcessSearch.tsx` | TASK-279; #160 | 200 | UI tests with the mocked client: REQ-312 (1), (2) hold. |
+| TASK-283 | Fleet search modes and routing: mode switch on the search page, `#/search/ports` and `#/search/processes` hashes, nav entry | REQ-312 | web | impl-web | low (batched) | `wb/screens/PackageSearch.tsx`, `wb/app/router.ts`, `wb/app/routes.tsx` | TASK-281, TASK-282 | 90 | Router unit tests parse and format the new hashes (malformed ones fall back), the mode switch mounts each screen, and the existing PackageSearch and router tests pass (REQ-312 (3)). |
+| TASK-284 | Manager version 0.7.0 | REQ-314 | manager | impl-manager-b | low (with the TASK-285 batch) | `manager/pyproject.toml`, `bm/__init__.py`, `manager/openapi.json` | TASK-280; PD-54 | 3 (+1 generated) | Both version fields read `0.7.0`; `openapi.json` differs from the W4 head only in `info.version`; a second export is byte-identical (G6). |
+| TASK-285 | Deploy: changelog `0.7.0-1`; manager-operations and agent-install runbooks (0.7.0 compatibility, upgrade order, what the new inventory holds); `e2e.yml` N−1 = v0.6.0 for `compat-a` and `compat-b` and the M12 nightly rows | REQ-314, REQ-315 | deploy | impl-deploy | medium; lead's second look | `deploy/debian/changelog`, `deploy/runbooks/manager-operations.md`, `deploy/runbooks/agent-install.md`, `.github/workflows/e2e.yml` | TASK-276, TASK-277, TASK-280; tester TP-M12-18, 19; PD-54 | 110 | `dpkg-parsechangelog -S Version` gives `0.7.0-1`; with TASK-284 the release workflow's version-agreement step passes for `0.7.0`; a dispatch run of `e2e.yml` is green with the REQ-314 rows PASS and red on the two REQ-314 (2) plants. |
+| TASK-286 | README: the new inventory data and its limits, the host tabs, both searches and CSV, the accepted viewer risk (TS §8.1 L1511) | REQ-315 | manager | impl-manager-a | low (docs) | `README.md` | TASK-280, TASK-281, TASK-282 | 120 (docs) | The tester follows each new README section against a WSL manager and each step behaves as written; no secret or process note. |
+
+Totals: 24 REQ (REQ-293 to REQ-316), 23 TASK (TASK-264 to TASK-286), 23 test-plan items (TP-M12-00 to TP-M12-22), 5 waves (W1 to W5) plus the gate, 8 new gates (G88 to G95). **Two approvals (TS §8.2):** TASK-267, 268, 269, 274, 275, 277 (agent code) and, recommended under PD-53 as for the M3 agent routes, TASK-265, 271, 276 (agent-route contract, decode, ingest). Largest tasks: TASK-268, 269, 272, 273, 276, 282 (if one grows: TASK-268 moves ordering and truncation into `sockselect.go`; TASK-273 moves the CSV read into `hostdata_export.py`; TASK-276 moves the snapshot decision into `services/inventory/snapshot.py`; one task id each).
+
+REQ to TASK: REQ-293 TASK-264; REQ-294 TASK-265 (agent side TASK-267); REQ-295 TASK-265, 267, 271; REQ-296 TASK-265, 271; REQ-297 TASK-272, 276; REQ-298 TASK-272, 276, 278; REQ-299 TASK-268, 274, 275; REQ-300 TASK-269, 275 (canary run in TASK-277); REQ-301 TASK-268, 269, 275; REQ-302 TASK-275, 277; REQ-303 TASK-267, 277; REQ-304 TASK-274 (and every agent task); REQ-305 TASK-270, 272, 278, 280; REQ-306 TASK-266, 270, 273, 278, 280; REQ-307 TASK-266, 270, 273, 278, 280; REQ-308 TASK-266, 270, 273, 278, 280; REQ-309 TASK-265, 270, 279; REQ-310 TASK-264 (and the tester's walks); REQ-311 TASK-279, 281; REQ-312 TASK-282, 283; REQ-313 TASK-272, 273, 280 (and every manager task); REQ-314 TASK-284, 285 and tester TP-M12-19; REQ-315 TASK-285, 286; REQ-316 every M12 task (test requirement, proven by the tester). Every M12 REQ has at least one TASK or is a named test requirement, and every TASK has at least one REQ.
+
+### M12 owner and review notes
+
+- **Owners:** impl-manager-a (migration, search, user contract, routes, README): TASK-264, 266, 270, 273, 278, 280, 286. impl-manager-b (agent-route contract, decode, ingest, version): TASK-265, 271, 272, 276, 284. impl-agent: TASK-267, 268, 269, 274, 275, 277. impl-web: TASK-279, 281, 282, 283. impl-deploy: TASK-285. The tester owns every test file and fixture (`manager/tests/` including `manager/tests/contract/fixtures/`, `*_test.go`, `agent/test/`, `wb/**/*.test.ts(x)`, `e2e/`, `deploy/tests/`, `tests/m12/`). Suggested: tester-m12 (manager), tester-m12a (agent, including the Linux-only and root netns rows), tester-m12w (web, per wave), tester-m12e (nightly rows and compat).
+- **Approvals (TS §8.2 L1521, PD-53):** two for every agent task; two recommended for TASK-265, 271 and 276 (they change what the agent routes accept and store, as the M3 agent-route tasks had). Lead's second look at TASK-264 (migration), 270 (contract), 274 (lint exception) and 285 (e2e gate); user's second look at TASK-280 (what viewers see), under the usual pre-authorisation on a clean TEST PASS and "APPROVED, no open blocking or should-fix findings".
+- **Shared files (never in one wave):** `manager/openapi.json` (TASK-265 W1, TASK-270 W2, TASK-284 W5; any other change reopens the owning task); `bm/api/user/host_inventory.py` and `hostdata_search.py` (TASK-270 W2 declares, TASK-280 W4 fills the bodies only); `wb/screens/HostDetail.tsx` (TASK-281 only); `wb/screens/PackageSearch.tsx` (TASK-283 only). Every other file has exactly one task.
+- **Frozen interfaces once W1 passes:** the TASK-265 agent-route models and `sends_server_version`; the TASK-267 Go wire types; the TASK-266 query objects and CSV headers; the TASK-268 codec and TASK-269 collector signatures (plan §3). After W2: the TASK-270 user contract and the TASK-272, 273 repository signatures.
+- **Earlier tests replaced by requirement (PD-57):** the M3 "no snapshot when `list_sha256` is unchanged" row (REQ-298), the agent body tests that call `BuildBody(info, pkgs)` (new signature, REQ-302), the `TestImportBoundary` comment and message (PD-41 wording), and contract fixtures that used `processes` or `server_version` as the example unknown key, if any; the tester lists each old CHK id with its replacement in `tests/m12/report.md` and keeps every other assertion.
+- **`.claude/` lines now out of date (PD-56, for the `.claude/` writer, not M12 tasks):** `.claude/rules/manager/database.md` grant lists (UPDATE and DELETE on `agent_process`, `agent_listen_socket`), `.claude/rules/agent/agent.md` "Inventory" (the two new sources, the gate, "never read cmdline or environ"), and the agent lint decision of 2026-10-20 once PD-52 is answered.
+
+### M12 test-plan items (tester)
+
+Drafted from the acceptance criteria at phase start (`tests/m12/test-plan.md`, check ids `CHK-M12-###`; suggested ranges: 001–079 pure modules, 080–099 property and fuzz, 100–179 PostgreSQL, 180–229 API and security, 230–279 agent, 280–299 web, 300–319 end to end, compat and gate rows, 320 onwards the mutation table). PostgreSQL items run in WSL with `CI=true`; Linux-only agent items run in WSL or on the CI runner; the netns row needs root (a dedicated CI step with `sudo`, or the VM).
+
+| TP | What | REQ | Runs in | Files (tester) | Depends on |
+| --- | --- | --- | --- | --- | --- |
+| TP-M12-00 | Phase test plan and the M12 index row | all M12 | phase start; report at the gate | `tests/m12/test-plan.md`, `tests/test-plan.md` | none |
+| TP-M12-01 | Shared contract fixtures: inventory members (valid, invalid, missing vs null) and heartbeat `server_version` | REQ-294, REQ-295, REQ-296 | W1 (before TASK-265, 267 TEST) | `manager/tests/contract/fixtures/inventory/*`, `manager/tests/contract/fixtures/heartbeat/*` | none |
+| TP-M12-02 | PostgreSQL fixtures: hosts that reported, never reported, truncated; sockets on loopback, wildcard and exact addresses; processes with `<script>` and formula-like names; snapshots with package-only and socket-only changes | REQ-297, REQ-298, REQ-305 to REQ-308 | W1 | `manager/tests/m12_pg_fixtures.py` | none |
+| TP-M12-03 | Migration: G19, grant probes, upgrade from `m0008` with data | REQ-293 | TASK-264 TEST | `manager/tests/test_m0009_pg.py` | TP-M12-02 |
+| TP-M12-04 | Heartbeat `server_version` gate (integration) | REQ-294 | TASK-265 TEST | `manager/tests/test_heartbeat_server_version_pg.py` | TP-M12-01 |
+| TP-M12-05 | Decode units, limits, duplicates, property and gzip-bomb runs | REQ-295, REQ-296 | TASK-271 TEST | `manager/tests/test_inventory_members_decode.py`, `manager/tests/test_inventory_members_property.py` | TP-M12-01 |
+| TP-M12-06 | Search query and CSV units | REQ-306 to REQ-308 | TASK-266 TEST | `manager/tests/test_hostdata_query.py` | TASK-266 IMPL |
+| TP-M12-07 | Hostdata and search repositories as `bitscan_app` | REQ-297, REQ-298, REQ-305 to REQ-307, REQ-313 | TASK-272, 273 TEST | `manager/tests/test_hostdata_repo_pg.py`, `manager/tests/test_hostdata_search_repo_pg.py` | TP-M12-02, 03 |
+| TP-M12-08 | Ingest through the upload route: present, null, missing, truncated, snapshots, faults, concurrency | REQ-297, REQ-298 | TASK-276 TEST | `manager/tests/test_inventory_hostdata_pg.py` | TP-M12-05, 07 |
+| TP-M12-09 | Host views and search service | REQ-298 (5), REQ-305 to REQ-308 | TASK-278 TEST | `manager/tests/test_hostdata_read_pg.py` | TP-M12-07 |
+| TP-M12-10 | User API suites: bodies, filters, 400 rules, cursors, RBAC, token groups, CSV headers | REQ-305 to REQ-309 | TASK-270, 280 TEST | `manager/tests/test_hostdata_api_pg.py`, `manager/tests/test_hostdata_search_api_pg.py` | TP-M12-09 |
+| TP-M12-11 | M12 security suite: route walk (no off switch, no ad-hoc route), token groups, import graph, S608 plants, marker strings in no log record, settings walk | REQ-309, REQ-310, REQ-313 | each M12 TEST that touches a row; whole at the gate | `manager/tests/test_security_m12.py` | TP-M12-03 to 10 |
+| TP-M12-12 | Agent wire: shared fixtures through the Go decoder and encoder; tri-state encoding | REQ-294, REQ-295, REQ-303 | TASK-267 TEST | `ag/internal/agent/wire/contract_test.go` (extend), `ag/internal/agent/wire/members_test.go` | TP-M12-01 |
+| TP-M12-13 | `sock_diag` codec units on recorded replies; fuzz | REQ-299, REQ-301 | TASK-268 TEST | `ag/internal/inventory/sockdiag_test.go`, `ag/internal/inventory/testdata/sockdiag/*` | TASK-268 IMPL |
+| TP-M12-14 | Netlink transport on Linux: listeners on loopback and `::`, a bound UDP socket, a client not listed; the netns row (root step) | REQ-299, REQ-304 | TASK-274 TEST | `ag/internal/inventory/sockdiag_linux_test.go`, `ag/test/netns/netns_test.sh` | TP-M12-13 |
+| TP-M12-15 | Process collector: fixture tree, recording filesystem, kernel threads, odd `comm`, vanished pids | REQ-300, REQ-301 | TASK-269 TEST | `ag/internal/inventory/procs_test.go`, `ag/internal/inventory/testdata/proc/*` | TASK-269 IMPL |
+| TP-M12-16 | Agent body and sources; user names; failure → null and `raw.errors`; 0.6.0 body byte-identity without members | REQ-299 to REQ-302 | TASK-275 TEST | `ag/internal/inventory/hostdata_test.go`, `ag/internal/inventory/users_test.go`, `ag/internal/inventory/body_test.go` | TP-M12-13, 15 |
+| TP-M12-17 | Agent gate and loops with the fake manager; the canary run on Linux (arguments and environment; upload body and the state directory and spool); static guards (`cmdline`/`environ` strings, one socket call, boundary test rewrite) | REQ-300 (3), (4), REQ-302, REQ-303, REQ-304 | TASK-277 TEST | `ag/internal/agent/loops/servergate_test.go`, `ag/internal/agent/loops/inventory_canary_linux_test.go`, `ag/internal/inventory/static_test.go`, `ag/internal/boundary_test.go` (PD-57) | TP-M12-16 |
+| TP-M12-18 | Nightly rows on the two guests: after the first inventory, `GET /agents/{id}/sockets` lists `sshd`'s port 22 as `tcp` with user `root`, `/processes/search?name=sshd` finds both guests, the canary process on the guest is absent from every API answer and from `/var/lib/bitscan-agent` | REQ-299, REQ-300, REQ-305 to REQ-307 | W5; nightly | `e2e/m11/nightly.py` (extend) | TASK-277, 280 |
+| TP-M12-19 | `compat-a` (manager 0.7.0, agent 0.6.0-1) and `compat-b` (agent 0.7.0-1, manager 0.6.0) rows and their plants | REQ-314 | W5; nightly | `e2e/m11/compat.py` (N−1 = v0.6.0) | TP-M12-18 |
+| TP-M12-20 | Web suites: tabs, notices, added marks, search screens, mode switch, plain text, CSV through the client | REQ-311, REQ-312 | W3 to W5 batches | `wb/components/ReportedNotice.test.tsx`, `wb/screens/{HostProcesses,HostSockets,SocketSearch,ProcessSearch}.test.tsx`, `wb/app/router.test.ts` (extend) | TASK-279 IMPL |
+| TP-M12-21 | Earlier checks replaced by requirement (PD-57), old → new CHK list; README and runbook walks | REQ-298, REQ-302, REQ-315 | TASK-275, 276, 285, 286 TEST | the affected test files; `tests/m12/report.md` | TP-M12-08, 16 |
+| TP-M12-22 | Coverage, lint, the full suites at each wave end; the M12 gate and the mutation table | REQ-316 | each wave end; gate | `tests/m12/report.md` | all above |
+
+### M12 waves and dependency spine
+
+Spine: `TASK-265 → TASK-270 → TASK-279 → TASK-281, 282 → TASK-283`; `TASK-266 → TASK-270`; `TASK-266 → TASK-273 → TASK-278 → TASK-280 → TASK-284, 285, 286`; `TASK-264 → TASK-272, 273`; `TASK-265 → TASK-271 → TASK-276 → TASK-285`; `TASK-272 → TASK-276`; `TASK-272 → TASK-278`; `TASK-268 → TASK-274 → TASK-277 → TASK-285`; `TASK-267, 268, 269 → TASK-275 → TASK-277`; `TASK-270 → TASK-280`. The graph is acyclic; the longest path is `TASK-266 → 273 → 278 → 280 → 285` (five waves), equal to `TASK-265 → 270 → 279 → 281 → 283`.
+
+Interface first: W1 fixes the agent-route contract on both sides (TASK-265, 267), the schema (TASK-264), the search query objects (TASK-266) and both agent collector signatures (TASK-268, 269) before any consumer uses them; W2 fixes the user contract (TASK-270) and the repository signatures (TASK-272, 273).
+
+| Wave | Tasks (parallel) | Files touched (disjoint within the wave) |
+| --- | --- | --- |
+| W1 | TASK-264, 265, 266, 267, 268, 269; tester TP-M12-00, 01, 02 | `bm/db/migrations/versions/m0009_process_socket_inventory.py` · `bm/api/agent/schemas.py`, `bm/services/agents/{versions,heartbeat}.py`, `manager/openapi.json` · `bm/services/packages/hostdata_query.py` · `ag/internal/agent/wire/{wire,decode}.go` · `ag/internal/inventory/sockdiag.go` · `ag/internal/inventory/{procs,cgroupunit}.go` · tester files |
+| W2 | TASK-270, 271, 272, 273, 274, 275 | `bm/api/user/{host_inventory,hostdata_search,__init__}.py`, `manager/openapi.json` · `bm/services/inventory/decode.py` · `bm/repositories/hostdata.py` · `bm/repositories/hostdata_search.py` · `ag/internal/inventory/sockdiag_{linux,other}.go`, `ag/.golangci.yml` · `ag/internal/inventory/{body,users,hostdata}.go` |
+| W3 | TASK-276, 277, 278, 279 | `bm/services/inventory/{hostdata,ingest,upload}.py`, `bm/repositories/inventory.py` · `ag/internal/agent/loops/{heartbeat,inventory,servergate}.go` · `bm/services/packages/hostdata_read.py`, `bm/services/agents/fleet.py` · `wb/api/schema.d.ts`, `wb/components/ReportedNotice.tsx` |
+| W4 | TASK-280, 281, 282 | `bm/api/user/{host_inventory,hostdata_search}.py` · `wb/screens/{HostProcesses,HostSockets,HostDetail}.tsx` · `wb/screens/{SocketSearch,ProcessSearch}.tsx` |
+| W5 | TASK-283, 284, 285, 286 | `wb/screens/PackageSearch.tsx`, `wb/app/{router,routes}.ts(x)` · `manager/pyproject.toml`, `bm/__init__.py`, `manager/openapi.json` · `deploy/debian/changelog`, `deploy/runbooks/{manager-operations,agent-install}.md`, `.github/workflows/e2e.yml` · `README.md` |
+| Gate | tester TP-M12-11 (whole), 18, 19, 21, 22; reviewer's M12 closing review | tester files only |
+
+G16 is red from TASK-265 (W1) until TASK-279 (W3) regenerates the client, as in M9 and M11; G6 is green at the end of W1 and W2. **TASK-274 cannot start until PD-52 is answered; TASK-264 cannot start until #156 is answered.** If PD-52 is answered "(b) `/proc/net`" (a spec change), TASK-268 and 274 are re-planned (one new task replaces both) and nothing else moves.
+
+### M12 gate
+
+On a clean tree every command is green, and each gate turns red on its planted violation. G7 to G11 (agent lint, vet, tests, static build, `go mod verify`) and G30 (contract) are re-run because the agent and the contract change. G17 and the unit checks are re-run to prove `bitscan-agent.service` is unchanged. G37 to G40 are re-run because the changelog changes.
+
+| Gate | Command (summary) | Planted violation that must turn it red | Where |
+| --- | --- | --- | --- |
+| G1–G4 | ruff (S608, `re` ban), format, `mypy --strict`, hashed locks | CHK-M12-340, -341 | local; CI |
+| G5 | services coverage ≥ 85 % (with `services/inventory/hostdata.py`, `services/packages/hostdata_*`) | an untested branch in `hostdata.py` | WSL; CI |
+| G6, G16 | OpenAPI export byte-identical; client regenerated without diff | a parameter added in TASK-280 without re-export; a hand edit to `schema.d.ts` | local; CI |
+| G7–G11 | gofmt, golangci-lint (with the PD-52 exception only), vet, `go test ./...`, `CGO_ENABLED=0` build, `go mod verify` | CHK-M12-350, -351 | local (Linux files in WSL); CI |
+| G19 | schema diff with `m0009` | a migration with `uid INTEGER` | WSL; CI |
+| G30 | agent contract suite (Python and Go, same fixtures) | CHK-M12-326 | local; CI |
+| G34 | route walk with the six M12 operations | CHK-M12-345 | local; CI |
+| G37–G40 | lintian; maintainer scripts 0.6.0-1 → 0.7.0-1; reproducible build; SBOM | the M4 rows | WSL; CI |
+| G88 | M12 manager unit suites (TP-M12-05, 06; the pure parts of 08) | the G88 rows | local; WSL; CI |
+| G89 | M12 PostgreSQL suites (TP-M12-03, 04, 07, 08, 09) | the G89 rows | WSL; CI |
+| G90 | M12 API suites (TP-M12-10) | the G90 rows | WSL; CI |
+| G91 | M12 security suite (TP-M12-11) | rows marked S | WSL; CI |
+| G92 | M12 agent unit and Linux suites (TP-M12-12 to 17) | the G92 rows | WSL; CI |
+| G93 | agent netns row (root CI step) and the canary run | CHK-M12-333, -334 | CI; VM |
+| G94 | M12 web suites (inside G15) | CHK-M12-360 to -363 | local; CI |
+| G95 | nightly M12 rows and `compat-a`, `compat-b` (`e2e.yml` dispatch) | CHK-M12-370 to -373 | CI (hosted runner) |
+
+**No gate is lowered.** NOT RUN at the M12 gate, with reasons: load tests (deferred by the user); the TS §7.5 "under 1 s" target (no TS §8.3 gate; measured once and recorded, #166); Debian 12 and arm64 (not supported). A row refused by a safety check is NOT RUN with its reason and goes to the user.
+
+### M12 mutation table (tester; CHK-M12-320 onwards)
+
+Each row is planted in a throwaway copy and must turn the named gate red. S = security row.
+
+| CHK | Plant | Red in | Target | S |
+| --- | --- | --- | --- | --- |
+| CHK-M12-320 | The process collector also opens `/proc/<pid>/cmdline` | G92, G93 | TASK-269 | S |
+| CHK-M12-321 | `environ` read and its first value put in `comm` | G92, G93 | TASK-269 | S |
+| CHK-M12-322 | Kernel threads not excluded | G92 | TASK-269 | |
+| CHK-M12-323 | Truncation keeps the last 5,000 by pid | G92 | TASK-269 | |
+| CHK-M12-324 | `truncated` always false | G92, G89 | TASK-268, 269 | |
+| CHK-M12-325 | A failed source sends `[]` instead of `null` | G92, G89 | TASK-275 | |
+| CHK-M12-326 | The agent sends the members with no gate (`compat-b` 422) | G92, G95 | TASK-277 | S |
+| CHK-M12-327 | The manager sends `server_version` to 0.6.0 agents | G89, G95 | TASK-265 | S |
+| CHK-M12-328 | A null member deletes the host's rows | G89 | TASK-276 | |
+| CHK-M12-329 | A missing member resets `*_reported_at` to null | G89 | TASK-276 | |
+| CHK-M12-330 | No snapshot when `list_sha256` is unchanged and a port was added | G89 | TASK-276 | |
+| CHK-M12-331 | Socket replace resets `first_seen_at` | G89 | TASK-272 | |
+| CHK-M12-332 | The manager accepts 5,001 processes when `truncated` is true | G88, G90 | TASK-271 | S |
+| CHK-M12-333 | The collector also dumps another network namespace (a listener inside the test netns is listed) | G93 | TASK-274 | S |
+| CHK-M12-334 | The canary in a child's arguments reaches the upload | G93 | TASK-277 | S |
+| CHK-M12-335 | `os_info` replace resets the four new columns | G89 | TASK-276 | |
+| CHK-M12-336 | Host routes on `operator` (viewer refused) | G90 | TASK-270 | |
+| CHK-M12-337 | Host routes accept a `bsa_` token | G90, G91 | TASK-270 | S |
+| CHK-M12-338 | Socket CSV writes `comm`-like cells without `escape_cell` | G88, G90 | TASK-266 | S |
+| CHK-M12-339 | `q` with 2 characters accepted | G88 | TASK-266 | |
+| CHK-M12-340 | f-string SQL in `hostdata_search.py` | G1, G91 | TASK-273 | S |
+| CHK-M12-341 | f-string SQL in `hostdata.py` | G1, G91 | TASK-272 | S |
+| CHK-M12-342 | `loopback` filter misses `::1` | G89 | TASK-273 | |
+| CHK-M12-343 | Never-reported hosts appear in search | G89 | TASK-273 | |
+| CHK-M12-344 | Package host view shows a socket-only snapshot's empty lists | G89 | TASK-278 | |
+| CHK-M12-345 | A planted `PATCH /settings` key `collect_processes` or a route `POST /agents/{id}/processes/kill` | G34, G91 | TASK-270 | S |
+| CHK-M12-346 | The upload logs the process list at debug level | G91 | TASK-276 | S |
+| CHK-M12-347 | A route module imports a repository | G91 | TASK-280 | |
+| CHK-M12-350 | A second `unix.Socket` call (AF_INET) in `ag/internal/inventory` | G7–G11 (golangci-lint), G92 | TASK-274 | S |
+| CHK-M12-351 | `unix.Bind` on the netlink socket | G7–G11 (golangci-lint) | TASK-274 | S |
+| CHK-M12-352 | An agent config key `collect_processes` accepted | G92 | TASK-277 | S |
+| CHK-M12-360 | `dangerouslySetInnerHTML` for `comm` in `HostProcesses.tsx` | G12, G94 | TASK-281 | S |
+| CHK-M12-361 | A `fetch(` in `SocketSearch.tsx` | G12 | TASK-282 | S |
+| CHK-M12-362 | "Not reported" shown as an empty table | G94 | TASK-281 | |
+| CHK-M12-363 | Added marks missing on the ports tab | G94 | TASK-281 | |
+| CHK-M12-370 | `compat-a`: manager tree that sends `server_version` to 0.6.0 | G95 | harness | |
+| CHK-M12-371 | `compat-b`: agent `.deb` with the gate removed | G95 | harness | |
+| CHK-M12-372 | A FAIL row in the M12 nightly rows | G95 | TASK-285 | |
+| CHK-M12-373 | An expected M12 row removed | G95 | TASK-285 | |
+
+### Open items for M12
+
+All are in `work/open-questions.md` ("M12"), each with a proposed answer. "Needed by" is the start of the wave whose task or test cannot finish without it.
+
+| Item | Blocks | Needed by |
+| --- | --- | --- |
+| #156 (owner, spec): column positions of the new `os_info` and `inventory_snapshot` columns | TASK-264 | **W1** |
+| #157: socket diff baseline (first report, previous set) | TASK-276 | W3 |
+| #158: `first_seen_at`, `last_seen_at` under "replace" | TASK-272, 276 | W2 |
+| #159: which snapshot the package view and the `added` marks read | TASK-272, 278 | W2 |
+| #160: search semantics (address modes, `user`, `unit`, ports, group rows, duplicates, CSV header and name, order) | TASK-266, 270, 273 | W1 |
+| #161: host route shapes, order, paging | TASK-270, 272 | W2 |
+| #162: wire field bounds (uid, inode, pid, address zone, `user_name` > 64, duplicates) | TASK-265, 267, 271 | W1 |
+| #163: agent field derivation (`comm` bytes, start time, real uid, user names, order, vanished pids, kernel threads, `raw.errors` keys) | TASK-268, 269, 275 | W1 |
+| #164: systemd unit from the cgroup path | TASK-269 | W1 |
+| #165: `server_version` format and comparison, agent memory, dev and `~pre` builds | TASK-265, 267, 277 | W1 |
+| #166: TS §7.5 "under 1 s" target without a TS §8.3 gate | none (gate note) | gate |
+| PD-52: agent lint exception for the netlink socket | TASK-274 | **W2** |
+| PD-53: approvals and second looks | each REVIEW | W1 |
+| PD-54: version 0.7.0 directly (no `~pre`), N−1 = v0.6.0 published | TASK-284, 285; TP-M12-19 | W5 |
+| PD-55: contract first, 501 until filled | TASK-265, 270 | W1 |
+| PD-56: `.claude/` lines out of date | none (user's edit) | before merge |
+| PD-57: earlier tests replaced by requirement | TASK-275, 276 TEST | W2 |
+
+### Coverage matrix (M12)
+
+| Spec section | Covered by | Status in M12 |
+| --- | --- | --- |
+| TS §1.1 G2 (L14) mandatory processes and sockets | REQ-302, REQ-310 | Covered |
+| TS §2.3 flow B (L148) | REQ-302 | Covered |
+| TS §3.3 heartbeat row (L207) `server_version` | REQ-294, REQ-303 | Covered |
+| TS §3.4 table rows (L241–L242) | REQ-299, REQ-300 | Covered (sockets need PD-52) |
+| TS §3.4 L245 (no root), L247 (limits, truncated), L248 (same run, null on failure), L249 (ingest, snapshot), L252 (refused upload fails the job) | REQ-301, REQ-302, REQ-296, REQ-297, REQ-298, REQ-304 | Covered |
+| TS §5.1 (L748) | REQ-293 | Covered |
+| TS §5.2 DDL (L909–L912, L945–L946, L950–L975) and grants (L1202–L1208) | REQ-293 | Covered; **#156 blocks** the exact column positions |
+| TS §5.3 (L1242) retention, (L1244) grants | REQ-293 (2), REQ-298 (6) | Covered; no retention change |
+| TS §6.1 (L1261, L1269) | REQ-295, REQ-296 | Covered |
+| TS §6.2 (L1315–L1316, L1324–L1325, L1342) | REQ-305 to REQ-310 | Covered |
+| TS §6.3 (L1347, L1352, L1355–L1356) | REQ-305, REQ-308, REQ-311, REQ-312 | Covered |
+| TS §6.5 (L1377, L1415–L1416) | REQ-294, REQ-295, REQ-303 | Covered |
+| TS §7.5 (L1461–L1472) routes, rows, 400 rules, UI | REQ-306, REQ-307, REQ-308, REQ-311, REQ-312 | Covered; group rows and modes per #160 |
+| TS §7.5 L1463 "under 1 s" | none | **No gate** (#166; measured once) |
+| TS §8.1 (L1511) accepted risk | REQ-315 | Covered (documented) |
+| TS §8.2 (L1520–L1521) N / N−1, two approvals | REQ-314, PD-53 | Covered |
+| TS §8.3 (L1529–L1531, L1536, L1537) | REQ-316, TP-M12-01 to 22 | Covered |
+| TS §8.3 load, Debian 12, arm64 | none | **Deferred / not supported** |
+| TS §8.7 (L1604) upgrade order | REQ-314, REQ-315 | Covered |
+| CLAUDE.md out of scope and owner decisions | none | Nothing planned: no owning process, no capread or runner change, no command lines, no alerts, no other namespaces, no off switch, no signing, no push channel |
