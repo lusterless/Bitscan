@@ -5,7 +5,8 @@
 // and no json tag drops empty values. Tag `wire` carries the schema bounds
 // that Validate checks: min/max (code points for strings, items for arrays,
 // value for integers), nul (U+0000 allowed), uniq, only=<kind> (key present
-// only for that job kind).
+// only for that job kind), opt (key may be absent) and null (with opt, the
+// key may also be null: the tri-state inventory members).
 package wire
 
 import (
@@ -57,6 +58,9 @@ type HeartbeatResponse struct {
 	// §6.5; owner decision 2026-11-14); absent from older managers.
 	MaxParallelJobs *int `json:"max_parallel_jobs" wire:"opt,min=1,max=4"`
 	ServerTime      Time `json:"server_time"`
+	// ServerVersion is the manager's version, sent only to agents 0.7.0 or
+	// later (TS §3.3, §6.5; #165); absent from older managers.
+	ServerVersion *ServerVersion `json:"server_version" wire:"opt,max=32"`
 }
 
 type JobsResponse struct {
@@ -210,10 +214,121 @@ type ResultsResponse struct {
 	Duplicates int64 `json:"duplicates" wire:"min=0"`
 }
 
+// InventoryBody: ListenSockets and Processes are tri-state (TS §6.5 L1416):
+// absent (the key is not sent; a manager before 0.7.0 refuses it), failed
+// (null, the source failed) or present.
 type InventoryBody struct {
-	OsInfo     OsInfo        `json:"os_info"`
-	Packages   []PackageItem `json:"packages" wire:"max=50000"`
-	ListSHA256 SHA256Hex     `json:"list_sha256"`
+	OsInfo        OsInfo                   `json:"os_info"`
+	Packages      []PackageItem            `json:"packages" wire:"max=50000"`
+	ListSHA256    SHA256Hex                `json:"list_sha256"`
+	ListenSockets Member[ListenSocketItem] `json:"listen_sockets" wire:"opt,null,max=2000"`
+	Processes     Member[ProcessItem]      `json:"processes" wire:"opt,null,max=5000"`
+}
+
+// MarshalJSON writes only the members that are not absent, so a body with
+// both absent is byte-identical to the 0.6.0 body.
+func (b InventoryBody) MarshalJSON() ([]byte, error) {
+	type head struct {
+		OsInfo     OsInfo        `json:"os_info"`
+		Packages   []PackageItem `json:"packages"`
+		ListSHA256 SHA256Hex     `json:"list_sha256"`
+	}
+	h := head{b.OsInfo, b.Packages, b.ListSHA256}
+	socks, procs := b.ListenSockets.State != MemberAbsent, b.Processes.State != MemberAbsent
+	var v any
+	switch {
+	case socks && procs:
+		v = struct {
+			head
+			ListenSockets Member[ListenSocketItem] `json:"listen_sockets"`
+			Processes     Member[ProcessItem]      `json:"processes"`
+		}{h, b.ListenSockets, b.Processes}
+	case socks:
+		v = struct {
+			head
+			ListenSockets Member[ListenSocketItem] `json:"listen_sockets"`
+		}{h, b.ListenSockets}
+	case procs:
+		v = struct {
+			head
+			Processes Member[ProcessItem] `json:"processes"`
+		}{h, b.Processes}
+	default:
+		v = h
+	}
+	return encodePlain(v)
+}
+
+// MemberState is the state of an optional inventory member. The zero value
+// is MemberAbsent, which is also what decoding a missing key leaves.
+type MemberState uint8
+
+const (
+	MemberAbsent  MemberState = iota // key not sent
+	MemberFailed                     // null: the source failed
+	MemberPresent                    // {"truncated", "items"}
+)
+
+// Member is an optional inventory member. Truncated and Items count only
+// when State is MemberPresent; Items must then not be nil.
+type Member[T any] struct {
+	State     MemberState `json:"-"`
+	Truncated bool        `json:"truncated"`
+	Items     []T         `json:"items"`
+}
+
+// presence lets Validate skip a member that is not present and bound the
+// items of one that is.
+func (m Member[T]) presence() (bool, int) { return m.State == MemberPresent, len(m.Items) }
+
+func (m Member[T]) MarshalJSON() ([]byte, error) {
+	switch m.State {
+	case MemberFailed:
+		return []byte("null"), nil
+	case MemberPresent:
+		type plain Member[T] // no MarshalJSON method
+		return encodePlain(plain(m))
+	}
+	return nil, errors.New("wire: an absent member has no JSON value")
+}
+
+func (m *Member[T]) UnmarshalJSON(b []byte) error {
+	if string(bytes.TrimSpace(b)) == "null" {
+		*m = Member[T]{State: MemberFailed}
+		return nil
+	}
+	type plain Member[T] // no UnmarshalJSON method
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return fmt.Errorf("member: %w", err)
+	}
+	*m = Member[T](p)
+	m.State = MemberPresent
+	return nil
+}
+
+// ListenSocketItem bounds follow the agent_listen_socket columns (TS §5.2)
+// and #162: the address carries no zone; inode is bounded at 2^53 − 1
+// (decisions 2026-12-10), not the column's 2^63 − 1.
+type ListenSocketItem struct {
+	Protocol SocketProtocol `json:"protocol"`
+	Address  SocketAddress  `json:"address"`
+	Port     int64          `json:"port" wire:"min=0,max=65535"`
+	UID      int64          `json:"uid" wire:"min=0,max=4294967295"`
+	UserName *string        `json:"user_name" wire:"min=1,max=64"`
+	Inode    int64          `json:"inode" wire:"min=0,max=9007199254740991"`
+}
+
+// ProcessItem bounds follow the agent_process columns (TS §5.2) and #162.
+// There is no command line or environment field, by design (TS §3.4).
+type ProcessItem struct {
+	PID         int64   `json:"pid" wire:"min=0,max=2147483647"`
+	PPID        int64   `json:"ppid" wire:"min=0,max=2147483647"`
+	UID         int64   `json:"uid" wire:"min=0,max=4294967295"`
+	UserName    *string `json:"user_name" wire:"min=1,max=64"`
+	Comm        string  `json:"comm" wire:"min=1,max=16"`
+	StartedAt   Time    `json:"started_at"`
+	SystemdUnit *string `json:"systemd_unit" wire:"min=1,max=255"`
 }
 
 // OsInfo.Raw holds only map[string]any, []any, string, json.Number, float64,
@@ -264,7 +379,12 @@ var (
 	tokenRe   = regexp.MustCompile(`^bsa_[A-Za-z0-9_-]{43}$`)
 	sha256Re  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	helperRe  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	timeRe    = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,9})?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+	// The ListenSocketItem.address pattern of manager/openapi.json, verbatim:
+	// IPv4 or IPv6 without prefix or zone (#162 (d)).
+	sockAddrRe = regexp.MustCompile(`^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,7}:|([0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,5}(:[0-9A-Fa-f]{1,4}){1,2}|([0-9A-Fa-f]{1,4}:){1,4}(:[0-9A-Fa-f]{1,4}){1,3}|([0-9A-Fa-f]{1,4}:){1,3}(:[0-9A-Fa-f]{1,4}){1,4}|([0-9A-Fa-f]{1,4}:){1,2}(:[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(:[0-9A-Fa-f]{1,4}){1,6}|:((:[0-9A-Fa-f]{1,4}){1,7}|:)|([0-9A-Fa-f]{1,4}:){6}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|::([Ff]{4}(:0{1,4})?:)?(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|([0-9A-Fa-f]{1,4}:){1,4}:(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}))$`)
+	// The #165 (a) server_version pattern.
+	serverVersionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([.+~-][0-9A-Za-z.+~-]*)?$`)
+	timeRe          = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,9})?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 	// The OsInfo.ip_addresses item pattern of manager/openapi.json, verbatim.
 	ipRe = regexp.MustCompile(`^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})(/(3[0-2]|[12]?[0-9]))?|(([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,7}:|([0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,5}(:[0-9A-Fa-f]{1,4}){1,2}|([0-9A-Fa-f]{1,4}:){1,4}(:[0-9A-Fa-f]{1,4}){1,3}|([0-9A-Fa-f]{1,4}:){1,3}(:[0-9A-Fa-f]{1,4}){1,4}|([0-9A-Fa-f]{1,4}:){1,2}(:[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(:[0-9A-Fa-f]{1,4}){1,6}|:((:[0-9A-Fa-f]{1,4}){1,7}|:)|([0-9A-Fa-f]{1,4}:){6}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|::([Ff]{4}(:0{1,4})?:)?(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|([0-9A-Fa-f]{1,4}:){1,4}:(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([.](25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?)$`)
 
@@ -353,6 +473,10 @@ func (a IPAddress) check() error      { return match(ipRe, string(a)) }
 func (s EnrolStatus) check() error    { return oneOf(string(s), "enrolled", "awaiting_approval") }
 func (k JobKind) check() error        { return oneOf(string(k), "inventory", "compliance", "cluster_audit") }
 func (e ResultError) check() error    { return oneOf(string(e), "spool_overflow", "runner_unavailable") }
+func (v ServerVersion) check() error  { return match(serverVersionRe, string(v)) }
+func (p SocketProtocol) check() error { return oneOf(string(p), "tcp", "udp") }
+
+func (a SocketAddress) check() error { return match(sockAddrRe, string(a)) }
 
 func (j Job) check() error {
 	switch j.Kind {
@@ -404,6 +528,11 @@ type (
 	EnrolStatus string
 	JobKind     string
 	ResultError string
+	// ServerVersion is the manager's version as sent (#165 (a)); the agent
+	// compares only its leading MAJOR.MINOR.PATCH.
+	ServerVersion  string
+	SocketProtocol string // "tcp" or "udp"
+	SocketAddress  string // canonical IPv4 or IPv6 text, no zone
 )
 
 const (

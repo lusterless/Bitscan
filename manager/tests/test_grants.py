@@ -35,6 +35,10 @@ APP_UPDATE = frozenset(
         "user_token",
         "task",
         "kubeconfig",  # replace and soft delete (TS §5.2, owner decision 2026-11-23)
+        # Current state replaced on upload (TS §5.2 L1202-L1208, owner decision
+        # 2026-12-10; M12 m0009, PD-57: CHK-M1-13x matrix → CHK-M12-106).
+        "agent_process",
+        "agent_listen_socket",
     }
 )
 APP_UPDATE_COLUMNS = {
@@ -44,7 +48,15 @@ APP_UPDATE_COLUMNS = {
     "scan": frozenset({"state", "finished_at"}),
 }
 APP_DELETE = frozenset(
-    {"policy_plugin", "agent_tag", "agent_package", "agent_ip_seen", "scan_schedule"}
+    {
+        "policy_plugin",
+        "agent_tag",
+        "agent_package",
+        "agent_process",  # TS §5.2 L1208 (M12 m0009, PD-57)
+        "agent_listen_socket",  # TS §5.2 L1208 (M12 m0009, PD-57)
+        "agent_ip_seen",
+        "scan_schedule",
+    }
 )
 RETENTION_DELETE = frozenset(
     {
@@ -217,7 +229,7 @@ def test_app_never_changes_results_audit_or_imports(
 
 
 @pytest.mark.pg
-def test_app_cannot_delete_core_rows(app_conn: Conn) -> None:
+def test_app_cannot_delete_core_rows(migrated_db: PgServer, app_conn: Conn) -> None:
     for table in NEVER_APP_DELETE:
         assert probe(app_conn, stmt("DELETE", table, [])) == "42501", table
 
@@ -242,13 +254,15 @@ def test_app_cannot_delete_core_rows(app_conn: Conn) -> None:
     ],
 )
 def test_app_cannot_move_jobs_or_scans(
-    app_conn: Conn, table: str, col: str, expected: str | None
+    migrated_db: PgServer, app_conn: Conn, table: str, col: str, expected: str | None
 ) -> None:
+    # migrated_db: run on the migrated schema whatever the xdist order (M12 fix:
+    # without it this probe hit 42P01 when it ran first on a worker).
     assert probe(app_conn, stmt("UPDATE", table, [], col)) == expected
 
 
 @pytest.mark.pg
-def test_app_uses_every_sequence(app_conn: Conn) -> None:
+def test_app_uses_every_sequence(migrated_db: PgServer, app_conn: Conn) -> None:
     seqs = [
         r[0]
         for r in app_conn.execute(
@@ -293,7 +307,9 @@ def test_retention_matrix(
 
 
 @pytest.mark.pg
-def test_retention_writes_an_audit_checkpoint(retention_conn: Conn) -> None:
+def test_retention_writes_an_audit_checkpoint(
+    migrated_db: PgServer, retention_conn: Conn
+) -> None:
     with retention_conn.transaction(force_rollback=True):
         row = retention_conn.execute(
             "INSERT INTO audit_log (audit_id, actor, action, prev_hash, row_hash)"

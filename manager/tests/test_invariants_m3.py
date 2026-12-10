@@ -170,7 +170,8 @@ BANNED_FIELDS = {"command", "commands", "cmd", "script", "execute", "plugins", "
 INVENTORY_SWITCH = re2.compile(r"(?i)inventor|disable|enable|skip|pause|suspend")
 HEARTBEAT_KEYS = {"job_pull_seconds", "max_parallel_plugins", "server_time"}
 # Configuration too; optional, sent only to agents 0.5.0 or later (TS §6.5).
-HEARTBEAT_OPTIONAL = {"max_parallel_jobs"}
+# server_version: agents 0.7.0 or later (TS §6.5 L1377; M12 PD-57).
+HEARTBEAT_OPTIONAL = {"max_parallel_jobs", "server_version"}
 SPEC_SETTINGS = {
     "agent_token_ttl_days",
     "job_pull_seconds",

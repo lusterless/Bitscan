@@ -37,6 +37,7 @@ from pydantic.json_schema import JsonSchemaValue, SkipJsonSchema
 from pydantic_core import CoreSchema
 
 I32: Final = 2**31 - 1
+U32: Final = 2**32 - 1  # uid_t (#162 (a))
 # The largest integer every JSON implementation holds exactly (RFC 8259 §6):
 # OpenAPI tools export bounds as floats, so 2^63 - 1 would read as 2^63
 # (user ruling 2026-10-23, TASK-048 revision 2).
@@ -86,6 +87,11 @@ _V6: Final = "|".join(
 INET_PATTERN: Final = (
     f"^(({_V4})(/(3[0-2]|[12]?[0-9]))?|({_V6})(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?)$"
 )
+# A socket's local address: no prefix and no zone (#162 (d): fe80::1%eth0 is
+# refused; the agent drops the zone).
+IP_ADDRESS_PATTERN: Final = f"^(({_V4})|({_V6}))$"
+# The manager's own version as sent in the heartbeat (#165 (a)).
+SERVER_VERSION_PATTERN: Final = r"^[0-9]+\.[0-9]+\.[0-9]+([.+~-][0-9A-Za-z.+~-]*)?$"
 
 
 def _matching(pattern: str) -> Callable[[str], str]:
@@ -102,6 +108,7 @@ def _matching(pattern: str) -> Callable[[str], str]:
 _is_uuid = _matching(UUID_PATTERN)
 _is_rfc3339 = _matching(RFC3339_PATTERN)
 _is_inet = _matching(INET_PATTERN)
+_is_ip_address = _matching(IP_ADDRESS_PATTERN)
 
 
 def _uuid(value: object) -> UUID:
@@ -129,6 +136,11 @@ def _timestamp(value: object) -> datetime:
 
 def _inet(value: str) -> str:
     ipaddress.ip_interface(_is_inet(value))  # also refuses what INET would
+    return value
+
+
+def _ip_address(value: str) -> str:
+    ipaddress.ip_address(_is_ip_address(value))  # also refuses what INET would
     return value
 
 
@@ -193,6 +205,17 @@ AgentToken = Annotated[
     _schema(BSA_PATTERN),
 ]
 InetText = Annotated[StrictStr, AfterValidator(_inet), _schema(INET_PATTERN)]
+IpAddressText = Annotated[
+    StrictStr, AfterValidator(_ip_address), _schema(IP_ADDRESS_PATTERN)
+]
+ServerVersion = Annotated[
+    StrictStr,
+    Field(max_length=32),
+    AfterValidator(_matching(SERVER_VERSION_PATTERN)),
+    WithJsonSchema(
+        {"type": "string", "pattern": SERVER_VERSION_PATTERN, "maxLength": 32}
+    ),
+]
 Text = Annotated[
     StrictStr,
     AfterValidator(_storable),
@@ -279,6 +302,9 @@ class HeartbeatResponse(_Closed):
     max_parallel_jobs: (
         Annotated[StrictInt, Field(ge=1, le=4)] | SkipJsonSchema[None]
     ) = None
+    # Optional, never null (TS §6.5; REQ-294): sent only to agents 0.7.0 or
+    # later, for the same reason.
+    server_version: ServerVersion | SkipJsonSchema[None] = None
 
 
 class InventoryJob(_Closed):
@@ -405,10 +431,57 @@ class PackageItem(_Closed):
     installed_size_kb: Count32 | None
 
 
+UserName = Annotated[Text, _text(1, 64)]  # #162 (e): longer is refused
+Uid = Annotated[StrictInt, Field(ge=0, le=U32)]
+
+
+class ListenSocketItem(_Closed):
+    """TS §6.5, columns of agent_listen_socket (TS §5.2). Port 0 is accepted
+    (#162 (g)); duplicate keys are the decoder's check (#162 (f))."""
+
+    protocol: Literal["tcp", "udp"]
+    address: IpAddressText
+    port: Annotated[StrictInt, Field(ge=0, le=65_535)]
+    uid: Uid
+    user_name: UserName | None
+    # JSON_SAFE_MAX, not #162 (b)'s 2^63 - 1, so the exported bound is exact
+    # (TASK-048 r2); sock_diag's idiag_inode is a __u32, so nothing is lost.
+    inode: Annotated[StrictInt, Field(ge=0, le=JSON_SAFE_MAX)]
+
+
+class ProcessItem(_Closed):
+    """TS §6.5, columns of agent_process (TS §5.2). Never a command line or
+    an environment (TS §3.4); a key more is refused."""
+
+    pid: Annotated[StrictInt, Field(ge=0, le=I32)]
+    ppid: Annotated[StrictInt, Field(ge=0, le=I32)]  # 0 for pid 1 (#162 (c))
+    uid: Uid
+    user_name: UserName | None
+    comm: Annotated[Text, _text(1, 16)]
+    started_at: Timestamp
+    systemd_unit: Annotated[Text, _text(1, 255)] | None
+
+
+class ListenSockets(_Closed):
+    truncated: StrictBool
+    items: Annotated[list[ListenSocketItem], Field(max_length=2_000)]
+
+
+class Processes(_Closed):
+    truncated: StrictBool
+    items: Annotated[list[ProcessItem], Field(max_length=5_000)]
+
+
 class InventoryBody(_Closed):
+    """listen_sockets and processes are three-state (TS §6.5): missing (an
+    agent older than 0.7.0) is told from null (the source failed) by
+    `"listen_sockets" in body.model_fields_set`; both keep the previous rows."""
+
     os_info: OsInfo
     packages: Annotated[list[PackageItem], Field(max_length=50_000)]
     list_sha256: Sha256Hex
+    listen_sockets: ListenSockets | None = None
+    processes: Processes | None = None
 
 
 class RotateRequest(_Closed):

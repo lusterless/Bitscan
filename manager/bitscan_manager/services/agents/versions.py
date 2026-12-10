@@ -1,6 +1,7 @@
-"""Debian version ordering for agent versions (TS §3.3, §6.5; owner decision
-2026-11-14): the heartbeat sends max_parallel_jobs only to agents 0.5.0 or
-later, because older agents refuse an unknown key.
+"""Debian version ordering for agent versions (TS §3.3, §6.5; owner decisions
+2026-11-14 and 2026-12-10): the heartbeat sends max_parallel_jobs only to
+agents 0.5.0 or later and server_version only to agents 0.7.0 or later,
+because older agents refuse an unknown key.
 
 `compare` is dpkg's algorithm (deb-version(7)): epoch numerically, then the
 upstream version and the revision, each compared in alternating non-digit
@@ -13,6 +14,7 @@ from __future__ import annotations
 from typing import Final
 
 PARALLEL_JOBS_SINCE: Final = "0.5.0"
+SERVER_VERSION_SINCE: Final = "0.7.0"  # #165 (d)
 
 
 def _order(c: str) -> int:
@@ -77,11 +79,21 @@ def compare(a: str, b: str) -> int:
     return _part(ua, ub) or _part(ra, rb)
 
 
-def sends_parallel_jobs(agent_version: str) -> bool:
-    """True when the agent understands max_parallel_jobs (0.5.0 or later). A
-    version that does not start with a digit (a development build) is
+def _at_least(agent_version: str, since: str) -> bool:
+    """A version that does not start with a digit (a development build) is
     treated as older: an unknown key would make an old agent refuse the
     whole answer, while a missing key costs a new agent nothing."""
     if not agent_version[:1].isdigit():
         return False
-    return compare(agent_version, PARALLEL_JOBS_SINCE) >= 0
+    return compare(agent_version, since) >= 0
+
+
+def sends_parallel_jobs(agent_version: str) -> bool:
+    """True when the agent understands max_parallel_jobs (0.5.0 or later)."""
+    return _at_least(agent_version, PARALLEL_JOBS_SINCE)
+
+
+def sends_server_version(agent_version: str) -> bool:
+    """True when the agent understands server_version (0.7.0 or later); a
+    `~pre` build such as 0.7.0~pre1-1 sorts before 0.7.0 (#165 (d))."""
+    return _at_least(agent_version, SERVER_VERSION_SINCE)

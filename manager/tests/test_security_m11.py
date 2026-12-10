@@ -311,6 +311,9 @@ M11_JOBS = {
 # pinned above.
 M11_MIGRATION = "db/migrations/versions/m0006_retention_indexes.py"
 M11_INDEXES = ("ix_job_scan", "ix_job_retry_of", "ix_reeval_job")
+# M12 (owner decision 2026-12-10; PD-57): the one migration m0009, checked in
+# full by test_m0009_pg.py (CHK-M12-105 to -112).
+M12_MIGRATION = "db/migrations/versions/m0009_process_socket_inventory.py"
 
 
 # ------------------------------------------------------------------ helpers
@@ -629,7 +632,7 @@ def test_no_file_was_added_to_a_frozen_folder(folder: str) -> None:
     pinned = {r for r in PINS if r.startswith(folder + "/")}
     allowed = {
         "services/jobs": M11_JOBS,
-        "db/migrations/versions": {M11_MIGRATION},
+        "db/migrations/versions": {M11_MIGRATION, M12_MIGRATION},
     }.get(folder, set())
     assert now == pinned | allowed, sorted(now ^ (pinned | allowed))
 

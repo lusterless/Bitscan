@@ -1,7 +1,8 @@
 """POST /api/v1/agent/{id}/heartbeat (TS §6.1 L1063, §6.5 L1163, §3.3
 L202; REQ-070, REQ-086, REQ-088). The answer is exactly job_pull_seconds,
 max_parallel_plugins and server_time, plus max_parallel_jobs for agents 0.5.0
-or later (owner decision 2026-11-14); it never carries jobs or commands.
+or later (owner decision 2026-11-14) and server_version for agents 0.7.0 or
+later (TS §6.5, REQ-294); it never carries jobs or commands.
 The bsa_ check runs before the body is parsed (TASK-083: the route class),
 so a bad token is 401 and counted whatever the body; a valid token with a
 bad body is still 400.
@@ -74,4 +75,6 @@ def heartbeat(
     )
     if answer.max_parallel_jobs is not None:  # absent, never null, for older agents
         response.max_parallel_jobs = answer.max_parallel_jobs
+    if answer.server_version is not None:  # absent, never null, for older agents
+        response.server_version = answer.server_version
     return response

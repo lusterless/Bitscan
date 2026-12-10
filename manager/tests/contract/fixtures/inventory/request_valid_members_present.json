@@ -1,0 +1,113 @@
+{
+  "os_info": {
+    "os_id": "ubuntu",
+    "os_version_id": "24.04",
+    "os_pretty_name": "Ubuntu 24.04.1 LTS",
+    "kernel_release": "6.8.0-45-generic",
+    "architecture": "x86_64",
+    "cpu_count": 4,
+    "memory_mb": 7962,
+    "ip_addresses": [
+      "10.0.0.5/24",
+      "fe80::1/64"
+    ],
+    "uptime_s": 86400,
+    "raw": {
+      "os_release": {
+        "ID": "ubuntu",
+        "VERSION_ID": "24.04"
+      },
+      "hostnamectl": {
+        "Chassis": "vm"
+      }
+    }
+  },
+  "packages": [],
+  "list_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "listen_sockets": {
+    "truncated": false,
+    "items": [
+      {
+        "protocol": "tcp",
+        "address": "0.0.0.0",
+        "port": 22,
+        "uid": 0,
+        "user_name": "root",
+        "inode": 12345
+      },
+      {
+        "protocol": "udp",
+        "address": "::",
+        "port": 0,
+        "uid": 4294967295,
+        "user_name": null,
+        "inode": 9007199254740991
+      },
+      {
+        "protocol": "tcp",
+        "address": "2001:db8::1",
+        "port": 65535,
+        "uid": 1000,
+        "user_name": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+        "inode": 0
+      },
+      {
+        "protocol": "udp",
+        "address": "::ffff:127.0.0.1",
+        "port": 53,
+        "uid": 101,
+        "user_name": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "inode": 7
+      },
+      {
+        "protocol": "tcp",
+        "address": "127.0.0.1",
+        "port": 22,
+        "uid": 0,
+        "user_name": "root",
+        "inode": 12346
+      }
+    ]
+  },
+  "processes": {
+    "truncated": false,
+    "items": [
+      {
+        "pid": 1,
+        "ppid": 0,
+        "uid": 0,
+        "user_name": "root",
+        "comm": "systemd",
+        "started_at": "2026-12-10T08:00:00Z",
+        "systemd_unit": "init.scope"
+      },
+      {
+        "pid": 2147483647,
+        "ppid": 2147483647,
+        "uid": 4294967295,
+        "user_name": null,
+        "comm": "cccccccccccccccc",
+        "started_at": "2026-12-10T09:00:00+02:00",
+        "systemd_unit": null
+      },
+      {
+        "pid": 400,
+        "ppid": 1,
+        "uid": 33,
+        "user_name": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+        "comm": "a) (b é",
+        "started_at": "2026-12-10T08:00:00.5Z",
+        "systemd_unit": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      {
+        "pid": 401,
+        "ppid": 400,
+        "uid": 33,
+        "user_name": "www-data",
+        "comm": "éééééééééééééééé",
+        "started_at": "2026-12-10T08:00:00Z",
+        "systemd_unit": "nginx.service"
+      }
+    ]
+  }
+}

@@ -235,10 +235,21 @@ def test_no_object_open_or_forbidden_key_in_job_pull() -> None:
 def test_heartbeat_response_exact() -> None:
     schema = schemas.HeartbeatResponse.model_json_schema(mode="serialization")
     keys = {"job_pull_seconds", "max_parallel_plugins", "server_time"}
-    # max_parallel_jobs: optional, sent only to agents 0.5.0 or later (TS §6.5)
-    assert set(schema["properties"]) == keys | {"max_parallel_jobs"}
+    # max_parallel_jobs: optional, sent only to agents 0.5.0 or later (TS §6.5);
+    # server_version: optional, only to agents 0.7.0 or later (TS §6.5 L1377,
+    # REQ-294 (3); M12 PD-57: CHK-M3-014 -> CHK-M12-122).
+    assert set(schema["properties"]) == keys | {"max_parallel_jobs", "server_version"}
     assert set(schema.get("required", [])) == keys
     assert schema.get("additionalProperties") is False
+    sv = resolve(schema, schema["properties"]["server_version"])
+    variants = sv.get("anyOf", [sv])
+    strings = [v for v in variants if v.get("type") == "string"]
+    assert len(strings) == 1, sv
+    assert strings[0].get("maxLength") == 32
+    assert (
+        strings[0].get("pattern")
+        == r"^[0-9]+\.[0-9]+\.[0-9]+([.+~-][0-9A-Za-z.+~-]*)?$"
+    )
 
 
 # ------------------------------------------------------------ CHK-M3-015

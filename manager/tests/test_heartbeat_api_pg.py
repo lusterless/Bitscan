@@ -41,6 +41,7 @@ from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 
+from bitscan_manager import __version__
 from bitscan_manager.api.agent import schemas
 from bitscan_manager.api.ratelimit import RateLimiter
 from bitscan_manager.api.request_log import configure_logging
@@ -72,6 +73,9 @@ TEMPLATE = "/api/v1/agent/{id}/heartbeat"
 # report 1.0.0.
 OLD_KEYS = ["job_pull_seconds", "max_parallel_plugins", "server_time"]
 KEYS = [*OLD_KEYS, "max_parallel_jobs"]
+# M12 (TS §6.5 L1377, REQ-294; PD-57): agents 0.7.0 or later, the test agents'
+# 1.0.0 included, also get server_version = the manager's own version.
+NEW_KEYS = [*KEYS, "server_version"]
 MIB = 1_048_576
 HEARTBEAT_COLS = ("last_heartbeat_at", "agent_version", "runner_helpers", "status")
 
@@ -378,7 +382,11 @@ def ok(r: Any) -> dict[str, Any]:
     assert r.status_code == 200, (r.status_code, r.text)
     assert r.headers["content-type"].startswith("application/json")
     body: dict[str, Any] = r.json()
-    want = KEYS if "max_parallel_jobs" in body else OLD_KEYS
+    if "server_version" in body:
+        want = NEW_KEYS
+        assert body["server_version"] == __version__, body
+    else:
+        want = KEYS if "max_parallel_jobs" in body else OLD_KEYS
     assert list(body) == want, body  # exactly these keys (REQ-070 (1))
     assert not response_schema_errors(body)
     schemas.HeartbeatResponse.model_validate_json(r.content)
@@ -426,6 +434,8 @@ def test_max_parallel_jobs_only_for_agents_0_5_0_or_later(
     if not sent:
         assert list(body) == OLD_KEYS
         return
+    # server_version follows its own 0.7.0 gate (REQ-294; M12 PD-57).
+    assert list(body) == (NEW_KEYS if version in ("0.10.0-1", "1.0.0") else KEYS)
     with env.conn() as c:
         row = c.execute(
             "SELECT value FROM setting WHERE key = 'max_parallel_jobs'"
@@ -1133,8 +1143,15 @@ def test_openapi_documents_the_heartbeat_operation() -> None:
     resp = op["responses"]["200"]["content"]["application/json"]["schema"]
     assert resp == {"$ref": "#/components/schemas/HeartbeatResponse"}
     schema = doc["components"]["schemas"]["HeartbeatResponse"]
-    assert sorted(schema["properties"]) == sorted(KEYS)
-    assert sorted(schema["required"]) == sorted(OLD_KEYS)  # max_parallel_jobs optional
+    assert sorted(schema["properties"]) == sorted(NEW_KEYS)  # M12 PD-57
+    # max_parallel_jobs and server_version optional
+    assert sorted(schema["required"]) == sorted(OLD_KEYS)
+    assert schema["properties"]["server_version"] == {
+        "maxLength": 32,
+        "pattern": r"^[0-9]+\.[0-9]+\.[0-9]+([.+~-][0-9A-Za-z.+~-]*)?$",
+        "title": "Server Version",
+        "type": "string",
+    }  # never null (#165 (a))
     assert schema["properties"]["max_parallel_jobs"] == {
         "maximum": 4.0,
         "minimum": 1.0,

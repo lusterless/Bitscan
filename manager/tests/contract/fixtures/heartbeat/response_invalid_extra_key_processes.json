@@ -1,0 +1,8 @@
+{
+  "job_pull_seconds": 300,
+  "max_parallel_plugins": 2,
+  "max_parallel_jobs": 2,
+  "server_time": "2026-12-10T08:00:00Z",
+  "server_version": "0.7.0",
+  "processes": []
+}

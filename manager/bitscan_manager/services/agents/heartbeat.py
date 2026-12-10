@@ -9,7 +9,8 @@ and never audited (#25 (a)). A runner_helpers change writes one
 runner_helper_changed alert entry (#71: one entry per event). A clock more
 than 5 minutes from the server's alerts at most once per agent per hour
 (#65 (a)). The answer is configuration only: never a job or a command, and
-no job row is touched (TS §6.1 L1063, REQ-088).
+no job row is touched (TS §6.1 L1063, REQ-088). Agents 0.7.0 or later also
+get the manager's own version as server_version (TS §6.5; REQ-294, #165).
 """
 
 import logging
@@ -19,8 +20,12 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Protocol
 from uuid import UUID
 
+from bitscan_manager import __version__
 from bitscan_manager.repositories.agents import AgentRow
-from bitscan_manager.services.agents.versions import sends_parallel_jobs
+from bitscan_manager.services.agents.versions import (
+    sends_parallel_jobs,
+    sends_server_version,
+)
 from bitscan_manager.services.settings.store import SettingsReader, read_settings
 
 log = logging.getLogger("bitscan_manager.agents")
@@ -69,6 +74,7 @@ class HeartbeatAnswer:
     max_parallel_plugins: int
     server_time: datetime
     max_parallel_jobs: int | None  # None: the agent is older than 0.5.0
+    server_version: str | None = None  # None: the agent is older than 0.7.0
 
 
 class AgentGone(Exception):
@@ -119,6 +125,11 @@ def heartbeat(
     parallel_jobs = (
         current.max_parallel_jobs if sends_parallel_jobs(beat.agent_version) else None
     )
+    server_version = __version__ if sends_server_version(beat.agent_version) else None
     return HeartbeatAnswer(
-        current.job_pull_seconds, current.max_parallel_plugins, now, parallel_jobs
+        current.job_pull_seconds,
+        current.max_parallel_plugins,
+        now,
+        parallel_jobs,
+        server_version,
     )

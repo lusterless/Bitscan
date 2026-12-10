@@ -114,7 +114,10 @@ func checkShape(raw []byte, t reflect.Type, path string) error {
 			case !present && wanted:
 				return fmt.Errorf("wire: %s.%s: missing key", path, name)
 			case present && fr.opt && string(bytes.TrimSpace(val)) == "null":
-				return fmt.Errorf("wire: %s.%s: null not allowed", path, name)
+				if !fr.null {
+					return fmt.Errorf("wire: %s.%s: null not allowed", path, name)
+				}
+				used++
 			case present:
 				used++
 				if err := checkShape(val, f.Type, path+"."+name); err != nil {
@@ -152,6 +155,9 @@ type rule struct {
 	// opt: the key may be absent (a pointer field, nil then); present, it
 	// must not be null. For keys a newer peer adds (TS §6.5).
 	opt bool
+	// null (with opt): the key may also be null. For the tri-state inventory
+	// members (Member; TS §6.5 L1416).
+	null bool
 }
 
 func parseRule(tag string) rule {
@@ -172,6 +178,8 @@ func parseRule(tag string) rule {
 			r.only = val
 		case "opt":
 			r.opt = true
+		case "null":
+			r.null = true
 		}
 	}
 	return r
@@ -199,6 +207,15 @@ func validate(v reflect.Value, r rule, level int, path string) error {
 			return nil
 		}
 		return validate(v.Elem(), r, level, path)
+	}
+	if m, ok := v.Interface().(interface{ presence() (bool, int) }); ok {
+		present, n := m.presence()
+		if !present {
+			return nil // absent or failed: no value to check
+		}
+		if err := r.bounds(int64(n), path+".items"); err != nil {
+			return err
+		}
 	}
 	if c, ok := v.Interface().(checker); ok {
 		if err := c.check(); err != nil {

@@ -44,7 +44,9 @@ var (
 
 // Number of entries in manifest.json when this test was written (TP-M3-01).
 // 286 since the cluster_audit fixtures (TS §3.8, §6.5; owner decision 2026-11-23).
-const manifestEntries = 286
+// 346 since the M12 inventory-member and server_version fixtures (TS §6.5
+// L1377, L1415; TP-M12-01).
+const manifestEntries = 346
 
 type modelRef struct {
 	Model string `json:"model"`
@@ -759,6 +761,10 @@ func TestContractNoOmitemptyAndExactKeys(t *testing.T) {
 		{reflect.TypeFor[wire.InventoryBody](), []string{"InventoryBody"}},
 		{reflect.TypeFor[wire.OsInfo](), []string{"OsInfo"}},
 		{reflect.TypeFor[wire.PackageItem](), []string{"PackageItem"}},
+		// M12 (TASK-267 TEST, CHK-M12-230): the item structs carry exactly the
+		// TS §6.5 keys of their components.
+		{reflect.TypeFor[wire.ListenSocketItem](), []string{"ListenSocketItem"}},
+		{reflect.TypeFor[wire.ProcessItem](), []string{"ProcessItem"}},
 		{reflect.TypeFor[wire.RotateRequest](), []string{"RotateRequest"}},
 		{reflect.TypeFor[wire.RotateResponse](), []string{"RotateResponse"}},
 	}

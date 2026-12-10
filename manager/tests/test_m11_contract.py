@@ -78,6 +78,7 @@ KUBECONFIG_OPS = {
     ("get", "/api/v1/scans/{id}/files"),
     ("get", "/api/v1/scans/{id}/jobs/{job_id}/files/{name}"),
 }
+M12_AGENT_SCHEMAS = {"ListenSocketItem", "ListenSockets", "ProcessItem", "Processes"}
 KUBECONFIG_SCHEMAS = {
     "KubeconfigItem",
     "KubeconfigReplace",
@@ -214,6 +215,13 @@ def without_parallel_jobs(schemas: dict[str, Any]) -> dict[str, Any]:
         if v != {"$ref": "#/components/schemas/ClusterAuditJob"}
     ]
     del out["ResultsRequest"]["properties"]["cmax_run"]
+    # M12 (TS §6.5 L1377, L1415; PD-57): server_version and the two optional
+    # inventory members; their own schemas are M12_AGENT_SCHEMAS.
+    del out["HeartbeatResponse"]["properties"]["server_version"]
+    inv = out["InventoryBody"]
+    for member in ("listen_sockets", "processes"):
+        del inv["properties"][member]
+    del inv["description"]  # the three-state note added with the members
     return out
 
 
@@ -454,7 +462,7 @@ def test_earlier_components_are_byte_identical(doc: dict[str, Any]) -> None:
     """REQ-273 (3): every component schema present at 6efe0fb (the agent-route
     ones, ResultItem among them) is unchanged; M11 only adds."""
     schemas = doc["components"]["schemas"]
-    added = M11_SCHEMAS | SESSION_SCHEMAS | KUBECONFIG_SCHEMAS
+    added = M11_SCHEMAS | SESSION_SCHEMAS | KUBECONFIG_SCHEMAS | M12_AGENT_SCHEMAS
     old = {k: v for k, v in schemas.items() if k not in added}
     assert len(old) == BASE_SCHEMA_COUNT
     assert digest(without_parallel_jobs(old)) == BASE_SCHEMAS

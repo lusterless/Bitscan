@@ -1114,7 +1114,16 @@ def test_openapi_documents_the_inventory_operation() -> None:
     for name in ("InventoryBody", "OsInfo", "PackageItem", "RawValue"):
         assert name in comps, name
     body = comps["InventoryBody"]
-    assert sorted(body["properties"]) == ["list_sha256", "os_info", "packages"]
+    # TS §6.5 L1415 (M12, PD-57: CHK-M3 openapi row -> CHK-M12-122): the two
+    # optional members join the three required keys.
+    assert sorted(body["properties"]) == [
+        "list_sha256",
+        "listen_sockets",
+        "os_info",
+        "packages",
+        "processes",
+    ]
+    assert sorted(body["required"]) == ["list_sha256", "os_info", "packages"]
     assert body["additionalProperties"] is False
     assert "HTTPValidationError" not in json.dumps(doc)
 

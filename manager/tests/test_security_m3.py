@@ -846,12 +846,14 @@ def chain(  # noqa: PLR0915
                 headers=ah,
             )
             assert st.status == 200, st.body
-            # max_parallel_jobs: the test agent is 0.5.0 or later (TS §6.5)
+            # max_parallel_jobs: the test agent is 0.5.0 or later (TS §6.5);
+            # server_version: and 0.7.0 or later (TS §6.5 L1377; M12 PD-57)
             assert sorted(json.loads(st.body)) == [
                 "job_pull_seconds",
                 "max_parallel_jobs",
                 "max_parallel_plugins",
                 "server_time",
+                "server_version",
             ]
             # 5. pull the first inventory job
             st = call("pull", "GET", f"{V1}/agent/{A}/jobs", TA, headers=ah)

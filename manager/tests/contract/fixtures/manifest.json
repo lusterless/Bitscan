@@ -2453,6 +2453,480 @@
       "valid": false,
       "class": "extra_key",
       "reason": "cmax_run is exactly exit_code, error_line, started_at, finished_at"
+    },
+    {
+      "file": "inventory/request_valid_members_present.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": true,
+      "reason": "TS §6.5 L1415 (M12, TP-M12-01): both members present; bounds of #162 (uid 2^32-1, inode 2^53-1 per lead decision 2026-12-10, pid 2^31-1), port 0 UDP, nullable names and unit, 16-char and 64-char multibyte text, comm with ') (', offsets"
+    },
+    {
+      "file": "inventory/request_valid_members_null.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": true,
+      "reason": "TS §6.5 L1415 (M12, TP-M12-01): both members null (sources failed, L1416)"
+    },
+    {
+      "file": "inventory/request_valid_members_sockets_present_processes_null.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": true,
+      "reason": "TS §6.5 L1415 (M12, TP-M12-01): one present, one null"
+    },
+    {
+      "file": "inventory/request_valid_members_processes_only.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": true,
+      "reason": "TS §6.5 L1415 (M12, TP-M12-01): listen_sockets missing (N-1 shape for that member), processes present and truncated"
+    },
+    {
+      "file": "inventory/request_valid_members_empty_items.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": true,
+      "reason": "TS §6.5 L1415 (M12, TP-M12-01): empty item lists"
+    },
+    {
+      "file": "inventory/request_invalid_socket_extra_key_pid.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "socket item keys are exactly TS §6.5 L1415; the owning process is never sent (TS §3.4 L241)",
+      "class": "extra_key"
+    },
+    {
+      "file": "inventory/request_invalid_process_extra_key_cmdline.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "process item keys exactly TS §6.5 L1415; never a command line (TS §3.4 L242)",
+      "class": "extra_key"
+    },
+    {
+      "file": "inventory/request_invalid_process_extra_key_environ.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "process item: environ is never sent (TS §3.4 L242)",
+      "class": "extra_key"
+    },
+    {
+      "file": "inventory/request_invalid_member_extra_key.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "member is exactly {truncated, items}",
+      "class": "extra_key"
+    },
+    {
+      "file": "inventory/request_invalid_member_missing_truncated.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "member requires truncated",
+      "class": "missing_key"
+    },
+    {
+      "file": "inventory/request_invalid_member_missing_items.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "member requires items",
+      "class": "missing_key"
+    },
+    {
+      "file": "inventory/request_invalid_socket_missing_inode.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "socket item requires inode",
+      "class": "missing_key"
+    },
+    {
+      "file": "inventory/request_invalid_socket_missing_nullable_user_name.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "nullable keys are present (#60 rule)",
+      "class": "missing_key"
+    },
+    {
+      "file": "inventory/request_invalid_process_missing_nullable_systemd_unit.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "nullable keys are present (#60 rule)",
+      "class": "missing_key"
+    },
+    {
+      "file": "inventory/request_invalid_process_missing_started_at.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "process item requires started_at",
+      "class": "missing_key"
+    },
+    {
+      "file": "inventory/request_invalid_items_object.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "items is a list",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_member_array.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "member is an object or null, not a list",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_member_string.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "member is an object or null",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_port_string.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "port is an integer",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_truncated_string.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "truncated is a boolean",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_uid_bool.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "uid is an integer",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_pid_float.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "pid is an integer",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_port_65536.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "port 0-65,535 (TS §5.2 check)",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_port_negative.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "port 0-65,535",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_socket_uid_2_32.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "#162 (a): uid 0-4,294,967,295",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_process_uid_negative.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "#162 (a): uid >= 0",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_inode_2_53.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "inode 0-2^53-1 (lead decision 2026-12-10, builder checklist item 3)",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_inode_negative.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "inode >= 0",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_pid_2_31.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "#162 (c): pid 0-2^31-1",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_ppid_negative.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "#162 (c): ppid >= 0",
+      "class": "range"
+    },
+    {
+      "file": "inventory/request_invalid_address_zone.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "#162 (d): no zone",
+      "class": "format"
+    },
+    {
+      "file": "inventory/request_invalid_address_cidr.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "an address, not a prefix",
+      "class": "format"
+    },
+    {
+      "file": "inventory/request_invalid_address_words.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "an IP literal",
+      "class": "format"
+    },
+    {
+      "file": "inventory/request_invalid_address_ipv4_octet.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "an IP literal",
+      "class": "format"
+    },
+    {
+      "file": "inventory/request_invalid_protocol_sctp.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "protocol tcp or udp",
+      "class": "enum"
+    },
+    {
+      "file": "inventory/request_invalid_protocol_upper.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "protocol tcp or udp, lower case",
+      "class": "enum"
+    },
+    {
+      "file": "inventory/request_invalid_started_at_naive.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "RFC 3339 with offset",
+      "class": "format"
+    },
+    {
+      "file": "inventory/request_invalid_started_at_date_only.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "RFC 3339 date-time",
+      "class": "format"
+    },
+    {
+      "file": "inventory/request_invalid_started_at_epoch_int.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "RFC 3339 string, not epoch",
+      "class": "wrong_type"
+    },
+    {
+      "file": "inventory/request_invalid_comm_17.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "comm VARCHAR(16)",
+      "class": "over_length"
+    },
+    {
+      "file": "inventory/request_invalid_comm_17_code_points.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "comm counts characters",
+      "class": "over_length"
+    },
+    {
+      "file": "inventory/request_invalid_process_user_name_65.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "#162 (e): user_name 1-64",
+      "class": "over_length"
+    },
+    {
+      "file": "inventory/request_invalid_socket_user_name_65.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "#162 (e): user_name 1-64",
+      "class": "over_length"
+    },
+    {
+      "file": "inventory/request_invalid_systemd_unit_256.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "systemd_unit VARCHAR(255)",
+      "class": "over_length"
+    },
+    {
+      "file": "inventory/request_invalid_comm_empty.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "comm 1-16",
+      "class": "under_length"
+    },
+    {
+      "file": "inventory/request_invalid_socket_user_name_empty.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "user_name null or 1-64",
+      "class": "under_length"
+    },
+    {
+      "file": "inventory/request_invalid_systemd_unit_empty.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "systemd_unit null or 1-255",
+      "class": "under_length"
+    },
+    {
+      "file": "inventory/request_invalid_comm_nul.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "no U+0000 (PostgreSQL text)",
+      "class": "unstorable"
+    },
+    {
+      "file": "inventory/request_invalid_systemd_unit_nul.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "no U+0000",
+      "class": "unstorable"
+    },
+    {
+      "file": "inventory/request_invalid_socket_user_name_nul.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "no U+0000",
+      "class": "unstorable"
+    },
+    {
+      "file": "inventory/request_invalid_comm_lone_surrogate.json",
+      "route": "inventory",
+      "direction": "request",
+      "valid": false,
+      "reason": "lone surrogate is unstorable (model-only, schema_gaps)",
+      "class": "unstorable",
+      "schema_gap": "lone surrogate"
+    },
+    {
+      "file": "heartbeat/response_valid_server_version.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": true,
+      "reason": "TS §6.5 L1377: server_version for agents >= 0.7.0"
+    },
+    {
+      "file": "heartbeat/response_valid_server_version_suffix_32.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": true,
+      "reason": "#165 (a) pattern with suffix, 32 characters"
+    },
+    {
+      "file": "heartbeat/response_invalid_server_version_banana.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": false,
+      "reason": "#165 (a) pattern (lead decision 2026-12-10: refused whole)",
+      "class": "format"
+    },
+    {
+      "file": "heartbeat/response_invalid_server_version_v_prefix.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": false,
+      "reason": "#165 (a) pattern starts with a digit",
+      "class": "format"
+    },
+    {
+      "file": "heartbeat/response_invalid_server_version_two_parts.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": false,
+      "reason": "#165 (a) needs MAJOR.MINOR.PATCH",
+      "class": "format"
+    },
+    {
+      "file": "heartbeat/response_invalid_server_version_33.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": false,
+      "reason": "#165 (a) at most 32 characters",
+      "class": "over_length"
+    },
+    {
+      "file": "heartbeat/response_invalid_server_version_int.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": false,
+      "reason": "server_version is a string",
+      "class": "wrong_type"
+    },
+    {
+      "file": "heartbeat/response_invalid_server_version_empty.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": false,
+      "reason": "#165 (a) pattern",
+      "class": "format"
+    },
+    {
+      "file": "heartbeat/response_invalid_extra_key_processes.json",
+      "route": "heartbeat",
+      "direction": "response",
+      "valid": false,
+      "reason": "unknown keys refused; only server_version is new in 0.7.0",
+      "class": "extra_key"
     }
   ],
   "schema_gaps": {

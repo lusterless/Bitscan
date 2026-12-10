@@ -26,6 +26,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from bitscan_manager import __version__
 from bitscan_manager.repositories.agents import AgentRow
 from bitscan_manager.services.agents import admin as admin_mod
 from bitscan_manager.services.agents import fleet as fleet_mod
@@ -106,8 +107,9 @@ def test_heartbeat_answers_only_the_current_configuration() -> None:
     w = BeatWorld()
     w.settings.values |= {"job_pull_seconds": 120, "max_parallel_plugins": 4}
     out = w.beat(version="1.2.0")
-    # 1.2.0 is 0.5.0 or later, so max_parallel_jobs is sent (TS §6.5).
-    assert out == hb_mod.HeartbeatAnswer(120, 4, NOW, 2)
+    # 1.2.0 is 0.5.0 or later, so max_parallel_jobs is sent (TS §6.5), and
+    # 0.7.0 or later, so server_version too (REQ-294; M12 PD-57).
+    assert out == hb_mod.HeartbeatAnswer(120, 4, NOW, 2, __version__)
     assert w.agents.recorded == [(w.row.agent_id, NOW, "1.2.0", [])]
     assert w.audit.alerts == [] and w.audit.entries == []
 
