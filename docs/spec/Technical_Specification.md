@@ -11,7 +11,7 @@ The platform (working name **Bitscan**) is a manager + agent system that invento
 | ID | Goal |
 | --- | --- |
 | G1 | A `.deb` agent installs on Ubuntu/Debian, registers with the manager, heartbeats every 5 minutes, and pulls its compliance jobs from the job queue on a fixed interval. The manager never pushes commands. |
-| G2 | The manager collects `os_info` and the full `dpkg` package list from every agent on a fixed schedule. This collection is mandatory and cannot be disabled by any user, role or API call. |
+| G2 | The manager collects `os_info`, the full `dpkg` package list, the host's listening sockets and its running processes from every agent on a fixed schedule. This collection is mandatory and cannot be disabled by any user, role or API call. |
 | G3 | Package inventory is searchable across the whole fleet (by name, version, architecture, host). |
 | G4 | Compliance profiles come from `.bit` files. One `<Policy>` = one selectable profile. |
 | G5 | `.bit` files load into the internal database automatically, and can be re-imported manually to rebuild a corrupted database. |
@@ -145,7 +145,7 @@ Every call into the manager carries a bearer token over HTTPS (TLS 1.2+). User t
 | # | From → To | What happens | Credential |
 | --- | --- | --- | --- |
 | A | Agent → API, every 5 min | Heartbeat: status in, configuration (`job_pull_seconds`) out; never commands | `bsa_` agent token |
-| B | Scheduler → agent via job pull, every 6 h (cannot be turned off); also after dpkg changes | Inventory: `os_info` and `dpkg` package list | `bsa_` agent token |
+| B | Scheduler → agent via job pull, every 6 h (cannot be turned off); also after dpkg changes | Inventory: `os_info`, `dpkg` package list, listening sockets and processes | `bsa_` agent token |
 | C | New agent → API, once at install | Enrolment: swaps the enrolment token for its own `bsa_` token; held for admin approval unless the enrolment token allows auto-approval | `bse_` enrolment token |
 | D | Script / CI → API | Same user routes as the web UI, except sensitive actions | `bsk_` API token |
 | E | Agent → API, inside the rotation window | Token rotation; old token valid 10 more minutes | `bsa_` agent token |
@@ -204,7 +204,7 @@ The agent runs two independent timers. The heartbeat only reports status; jobs a
 
 | Loop | Interval | Call | Purpose |
 | --- | --- | --- | --- |
-| Heartbeat | 300 s ± 30 s jitter | `POST /api/v1/agent/{id}/heartbeat` | Report health (§6.5). The response carries only configuration (`job_pull_seconds`, `max_parallel_plugins`, and `max_parallel_jobs` for agents of version 0.5.0 or later) and the server time, never jobs or commands. |
+| Heartbeat | 300 s ± 30 s jitter | `POST /api/v1/agent/{id}/heartbeat` | Report health (§6.5). The response carries only configuration (`job_pull_seconds`, `max_parallel_plugins`, and `max_parallel_jobs` for agents of version 0.5.0 or later), the server time and, for agents of version 0.7.0 or later, the manager's version (`server_version`), never jobs or commands. |
 | Job pull | `job_pull_seconds` ± 30 s (default 300, range 60–3,600) | `GET /api/v1/agent/{id}/jobs` | Fetch queued compliance and inventory jobs for this agent only |
 | Result return | During and after each job | `POST /api/v1/agent/{id}/jobs/{job_id}/results` | Send redacted plugin output in batches (§3.5) |
 
@@ -238,12 +238,15 @@ Inventory is a **system job**. Every `system_schedule.interval_s` for `inventory
 | --- | --- |
 | `os_info` | `/etc/os-release`, `uname -r -m`, `hostnamectl`, `/proc/meminfo`, `nproc`, `ip -j addr`, `/proc/uptime` |
 | Packages | `dpkg-query -W -f='${Package}\t${Version}\t${Architecture}\t${Status}\t${Source}\t${Installed-Size}\n'` |
+| Listening sockets | Netlink `sock_diag` (as `ss -H -tuln -e`): TCP sockets in `LISTEN` and UDP sockets in `UNCONN` bound to a port, IPv4 and IPv6, in the host network namespace only (the one `bitscan-agent` runs in; sockets inside other network namespaces, such as containers, are not collected). Per socket: protocol, local address, port, owning uid, user name and socket inode. The owning process is **not** collected: without privilege the agent cannot see it (owner decision 2026-12-10). |
+| Processes | `/proc/<pid>/stat`, `status` and `cgroup`, user-space processes only (kernel threads, pid 2 and its children, are excluded). Per process: pid, parent pid, uid, user name, `comm` (the name of at most 15 bytes), start time and the systemd unit from its cgroup path, if any. The command line (`/proc/<pid>/cmdline`) and environment (`environ`) are **never** read or sent (owner decision 2026-12-10). |
 
 - Admins may change the interval (1–24 h) but cannot turn it off.
 - Collection runs in `bitscan-agent` (no root or runner needed).
 - The agent also watches the directory `/var/lib/dpkg/` (inotify `IN_MOVED_TO` and `IN_CLOSE_WRITE` on `status`, because dpkg replaces the file by renaming it) and uploads an unscheduled snapshot, without `job_id`, when packages change, debounced to once per 10 min. The manager enforces this too: it accepts at most one upload without `job_id` per agent per 10 minutes and answers 429 otherwise.
-- Upload limits: gzip body ≤ 10 MB, decompressed as a stream with a hard cap of 64 MB, ≤ 50,000 package rows, every field length-checked against its column, `os_info.raw` ≤ 256 KB. Anything over a limit is rejected (413 or 422) and audit-logged.
-- On every upload the manager replaces `os_info` and sets `agent.last_inventory_at`. If `list_sha256` differs from the last snapshot it also upserts `agent_package` rows, deletes rows for packages no longer listed, and writes an `inventory_snapshot` with what was added and removed.
+- Upload limits: gzip body ≤ 10 MB, decompressed as a stream with a hard cap of 64 MB, ≤ 50,000 package rows, ≤ 5,000 processes, ≤ 2,000 listening sockets, every field length-checked against its column, `os_info.raw` ≤ 256 KB. Anything over a limit is rejected (413 or 422) and audit-logged. Over the process or socket limit, the agent itself sends only the first entries, ordered by pid or by (protocol, port, address), and sets `truncated: true`; the manager stores them and shows the host as truncated.
+- Processes and listening sockets are collected in the same run as `os_info` and packages, including unscheduled (dpkg-triggered) uploads, and are as mandatory as the rest of the inventory. A source that fails is named in `os_info.raw.errors` and its list is sent as `null`.
+- On every upload the manager replaces `os_info` and sets `agent.last_inventory_at`. If `list_sha256` differs from the last snapshot it also upserts `agent_package` rows, deletes rows for packages no longer listed, and writes an `inventory_snapshot` with what was added and removed. When the upload carries processes or listening sockets (not `null` and not missing), it replaces that host's `agent_process` or `agent_listen_socket` rows and sets `os_info.processes_reported_at` or `sockets_reported_at`; when the set of `(protocol, address, port)` differs from the previous upload, it records the added and removed sockets in `inventory_snapshot.sockets_added` and `sockets_removed`, writing a snapshot for that upload even when `list_sha256` is unchanged (its `added` and `removed` are then empty). A missing member (an agent older than 0.7.0) or a `null` one (the source failed) leaves the previous rows and timestamps as they are.
 - An alert fires when a host that still heartbeats has `last_inventory_at` older than twice the interval, and when one agent adds more than 1,000 previously unseen packages in a day.
 - `package` rows no longer referenced by any `agent_package` row are deleted by the retention job.
 - An inventory job that is dispatched but not uploaded within 30 minutes, or whose upload is rejected (413 or 422), becomes `failed`. A later upload carrying that `job_id` is still stored, as an unscheduled snapshot. Inventory jobs are never retried; the next scheduled one replaces a missed one.
@@ -742,7 +745,7 @@ The schema has four areas: the **policy catalog** (mirrors `.bit` files, rebuild
 | Catalog | `policy_plugin` | `<PluginsGroups>` membership + order | Yes |
 | Catalog | `bit_import` | Import log | No (history) |
 | Fleet | `agent`, `agent_tag`, `enrollment_token`, `enrollment_request` | Agent enrolment | No |
-| Inventory | `os_info`, `package`, `agent_package`, `inventory_snapshot` | Agent collection | No |
+| Inventory | `os_info`, `package`, `agent_package`, `inventory_snapshot`, `agent_process`, `agent_listen_socket` | Agent collection | No |
 | Scanning | `scan_schedule`, `scan`, `scan_job`, `scan_result`, `scan_result_reeval` | Users, scheduler, agents | No |
 | System | `system_schedule`, `setting`, `app_user`, `user_token`, `audit_log` | Manager | No |
 
@@ -903,6 +906,10 @@ CREATE TABLE os_info (
   ip_addresses    INET[],
   uptime_s        BIGINT,
   raw             JSONB NOT NULL,   -- at most 256 KB
+  processes_reported_at TIMESTAMPTZ,       -- null: never reported (agent older than 0.7.0)
+  sockets_reported_at   TIMESTAMPTZ,
+  processes_truncated   BOOLEAN NOT NULL DEFAULT false,
+  sockets_truncated     BOOLEAN NOT NULL DEFAULT false,
   collected_at    TIMESTAMPTZ NOT NULL
 );
 
@@ -935,8 +942,37 @@ CREATE TABLE inventory_snapshot (
   package_count INTEGER NOT NULL,
   added         JSONB NOT NULL DEFAULT '[]',
   removed       JSONB NOT NULL DEFAULT '[]',
+  sockets_added   JSONB NOT NULL DEFAULT '[]',   -- [{protocol, address, port}]
+  sockets_removed JSONB NOT NULL DEFAULT '[]',
   collected_at  TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE agent_listen_socket (       -- current state, replaced on upload (§3.4)
+  agent_id      UUID        NOT NULL REFERENCES agent(agent_id) ON DELETE CASCADE,
+  protocol      VARCHAR(4)  NOT NULL CHECK (protocol IN ('tcp','udp')),
+  address       INET        NOT NULL,      -- 0.0.0.0 or :: for a wildcard bind
+  port          INTEGER     NOT NULL CHECK (port BETWEEN 0 AND 65535),
+  uid           BIGINT      NOT NULL,
+  user_name     VARCHAR(64),               -- resolved on the host; null if unknown
+  inode         BIGINT      NOT NULL,
+  first_seen_at TIMESTAMPTZ NOT NULL,
+  last_seen_at  TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (agent_id, protocol, address, port, inode)
+);
+CREATE INDEX ix_agent_listen_socket_port ON agent_listen_socket (port, protocol);
+
+CREATE TABLE agent_process (             -- current state, replaced on upload (§3.4)
+  agent_id      UUID        NOT NULL REFERENCES agent(agent_id) ON DELETE CASCADE,
+  pid           INTEGER     NOT NULL,
+  ppid          INTEGER     NOT NULL,
+  uid           BIGINT      NOT NULL,
+  user_name     VARCHAR(64),
+  comm          VARCHAR(16) NOT NULL,      -- kernel limit is 15 bytes
+  started_at    TIMESTAMPTZ NOT NULL,
+  systemd_unit  VARCHAR(255),
+  PRIMARY KEY (agent_id, pid)
+);
+CREATE INDEX ix_agent_process_comm_trgm ON agent_process USING gin (comm gin_trgm_ops);
 
 CREATE TABLE system_schedule (           -- no 'enabled' column by design; rows seeded below
   job_kind   VARCHAR(32) PRIMARY KEY CHECK (job_kind IN ('inventory','offline_sweep','retention')),
@@ -1164,12 +1200,12 @@ GRANT USAGE ON SEQUENCE audit_log_audit_id_seq TO bitscan_retention;
 -- Tables the app may change. Never: audit_log, scan_result and its partitions,
 -- scan_result_reeval, bit_import. No DELETE on scan, scan_job, agent, policy or system_schedule.
 GRANT UPDATE ON policy, family, plugin, agent, enrollment_token, enrollment_request, os_info,
-  agent_package, agent_ip_seen, scan_schedule, setting, system_schedule,
+  agent_package, agent_process, agent_listen_socket, agent_ip_seen, scan_schedule, setting, system_schedule,
   app_user, user_token, task, kubeconfig TO bitscan_app;
 -- Jobs and scans: only their progress columns, so results can never be moved to another host or scan
 GRANT UPDATE (state, dispatched_at, started_at, deadline_at, finished_at) ON scan_job TO bitscan_app;
 GRANT UPDATE (state, finished_at) ON scan TO bitscan_app;
-GRANT DELETE ON policy_plugin, agent_tag, agent_package, agent_ip_seen, scan_schedule TO bitscan_app;
+GRANT DELETE ON policy_plugin, agent_tag, agent_package, agent_process, agent_listen_socket, agent_ip_seen, scan_schedule TO bitscan_app;
 ```
 
 **Bootstrap** (run once by a database superuser with `psql`, before the first migration; migrations then run as `bitscan_owner`, so it owns every table):
@@ -1203,7 +1239,7 @@ GRANT SELECT ON v_plugin TO bitscan_app;
 ### 5.3 Data rules
 
 - **Migrations:** Alembic, forward-only, one migration per PR, reviewed. No manual DDL in production. Migrations run with `bitscan-manager db migrate` as `bitscan_migrate` (`SET ROLE bitscan_owner`). The first migration seeds `system_schedule` and the default settings, and creates `scan_result` partitions for the current month and the next three.
-- **Retention:** whole scans are deleted together (`scan`, `scan_job`, `scan_result`, `scan_result_reeval`) after 400 days; `inventory_snapshot` after 180 days; decided `enrollment_request` rows and expired `user_token` rows after 90 days; `audit_log` after 3 years. `scan_result` is partitioned by month on `job_created_at`: `bitscan-manager db maintain` (a daily timer, as `bitscan_migrate` with `SET ROLE bitscan_owner`, so new partitions are owned by `bitscan_owner` and get the default grants) keeps three future months of partitions and drops whole partitions past retention. The default partition must stay empty; rows in it alert. Inventory jobs are deleted 30 days after they finish, and unreferenced `package` rows daily.
+- **Retention:** whole scans are deleted together (`scan`, `scan_job`, `scan_result`, `scan_result_reeval`) after 400 days; `inventory_snapshot` after 180 days (it also holds the history of listening sockets; `agent_process` and `agent_listen_socket` hold only current state and are replaced on upload, so they have no retention rule); decided `enrollment_request` rows and expired `user_token` rows after 90 days; `audit_log` after 3 years. `scan_result` is partitioned by month on `job_created_at`: `bitscan-manager db maintain` (a daily timer, as `bitscan_migrate` with `SET ROLE bitscan_owner`, so new partitions are owned by `bitscan_owner` and get the default grants) keeps three future months of partitions and drops whole partitions past retention. The default partition must stay empty; rows in it alert. Inventory jobs are deleted 30 days after they finish, and unreferenced `package` rows daily.
 - **Backups:** nightly `pg_dump` + WAL archiving, encrypted at rest (they hold scan output and token hashes); restore tested monthly. Catalog corruption alone is fixed by rebuild (§4.2), not restore.
 - **Database roles:** `bitscan_owner` (no login) owns every table. `bitscan_migrate` runs migrations and partition maintenance. `bitscan_app` (API and scheduler) gets read and insert on every table by default, including partitions created later, and update or delete only where §5.2 grants it explicitly. It can never change or delete `audit_log`, `scan_result` (or any of its partitions), `scan_result_reeval` or `bit_import`, and cannot delete scans, jobs, agents, policies or `system_schedule` rows. On `scan_job` and `scan` it may update only the progress columns (state and timestamps), so it cannot move results to another host or scan. Re-evaluations are the one way the app changes a shown verdict, and they are only added through the admin route in §4.5. A migration that adds a table must grant any update or delete it needs. CI checks these grants on a migrated database, including a freshly created partition (§8.3). `bitscan_retention` (the retention task) may read everything, delete only from the tables with a retention rule above, and insert `audit.checkpoint` entries into `audit_log`. PostgreSQL accepts connections only from the manager host, over TLS. Both the app and retention DSNs live in the manager process, so the split guards against bugs and injection in the API, not against a compromise of the whole manager.
 - **Users** are never deleted, only disabled, so the `*_by` columns (which hold `app_user` ids without foreign keys) always resolve.
@@ -1222,7 +1258,7 @@ One versioned REST API at `/api/v1`, JSON over HTTPS (TLS 1.2+), described by an
 | POST | `/agent/{id}/heartbeat` | `bsa_` | Status report; the response carries only configuration |
 | GET | `/agent/{id}/jobs` | `bsa_` | Pull up to 10 queued jobs (marks them `dispatched`); empty list = idle |
 | POST | `/agent/{id}/jobs/{job_id}/results` | `bsa_` | Return results in batches |
-| PUT | `/agent/{id}/inventory` | `bsa_` | Upload `os_info` + packages; `?job_id=` completes an inventory job |
+| PUT | `/agent/{id}/inventory` | `bsa_` | Upload `os_info`, packages, processes and listening sockets; `?job_id=` completes an inventory job |
 | POST | `/agent/{id}/token/rotate` | `bsa_` | New agent token, only inside the rotation window |
 | POST | `/agent/{id}/jobs/{job_id}/kubeconfig` | `bsa_` | The kubeconfig of a `cluster_audit` job, once (§3.8) |
 | PUT | `/agent/{id}/jobs/{job_id}/files/{name}` | `bsa_` | Upload one redacted ClusterMAX file of a `cluster_audit` job, gzip (§3.8) |
@@ -1276,6 +1312,8 @@ Users sign in with a local account and receive an opaque token. Scripts send it 
 | GET | `/agents` | Hosts with status, OS, last heartbeat and inventory | viewer |
 | GET | `/agents/{id}` | Host detail incl. `os_info` | viewer |
 | GET | `/agents/{id}/packages` | Packages on one host | viewer |
+| GET | `/agents/{id}/processes` | Processes on one host as last reported, with `processes_reported_at` and `processes_truncated` | viewer |
+| GET | `/agents/{id}/sockets` | Listening sockets on one host as last reported, with `sockets_reported_at`, `sockets_truncated` and which were added since the previous snapshot | viewer |
 | GET | `/agents/{id}/scans` | Scan history of one host | viewer |
 | PUT | `/agents/{id}/tags` | Set host tags | operator |
 | POST | `/agents/{id}/revoke` | Revoke the agent token (forces re-enrolment) | admin, TOTP session |
@@ -1283,6 +1321,8 @@ Users sign in with a local account and receive an opaque token. Scripts send it 
 | POST | `/enrollment-requests/{id}/approve`, `/reject` | Decide an enrolment | admin, TOTP session |
 | CRUD | `/enrollment-tokens` | Create / revoke enrolment tokens | admin, TOTP session |
 | GET | `/packages/search`, `/packages/search.csv` | Fleet-wide package search (§7), JSON or CSV | viewer |
+| GET | `/sockets/search`, `/sockets/search.csv` | Fleet-wide listening-socket search (§7.5), JSON or CSV | viewer |
+| GET | `/processes/search`, `/processes/search.csv` | Fleet-wide process search by name (§7.5), JSON or CSV | viewer |
 | GET | `/scans` | List scans (filter by policy, host, state, date) | viewer |
 | POST | `/scans` | `{ policy_id, target }` → manual scan. For a ClusterMAX profile also `cmax: { target?, kubeconfig_id?, vars? }` (§4.4) | operator; ClusterMAX profiles: admin, TOTP session |
 | GET | `/scans/{id}` | Scan state + per-host summary; each host job carries `cancel_reason` (`"already_running"` or `null`) | viewer |
@@ -1334,7 +1374,7 @@ These are the field-level contracts for the agent routes. The OpenAPI document c
 
 **Enrol** — request `{ "hostname", "machine_id", "agent_version", "os_id", "os_version_id", "os_pretty_name" }` → `{ "agent_id", "agent_token", "issued_at", "expires_at", "status": "enrolled" | "awaiting_approval" }`.
 
-**Heartbeat** — request `{ "agent_version", "uptime_s", "last_pull_at", "current_job_id", "spool_bytes", "last_error", "runner_helpers": ["capread", "scanner"], "clock": "<RFC 3339>" }` → `{ "job_pull_seconds": 300, "max_parallel_plugins": 2, "max_parallel_jobs": 2, "server_time": "<RFC 3339>" }`; `max_parallel_jobs` (1–4) is present only when the request's `agent_version` is 0.5.0 or later, because older agents refuse an unknown key. Skew between `clock` and `server_time` over 5 minutes alerts.
+**Heartbeat** — request `{ "agent_version", "uptime_s", "last_pull_at", "current_job_id", "spool_bytes", "last_error", "runner_helpers": ["capread", "scanner"], "clock": "<RFC 3339>" }` → `{ "job_pull_seconds": 300, "max_parallel_plugins": 2, "max_parallel_jobs": 2, "server_time": "<RFC 3339>", "server_version": "0.7.0" }`; `max_parallel_jobs` (1–4) is present only when the request's `agent_version` is 0.5.0 or later, and `server_version` (the manager's version) only when it is 0.7.0 or later, because older agents refuse an unknown key. Skew between `clock` and `server_time` over 5 minutes alerts.
 
 **Job pull** → `{ "jobs": [ <Job> ] }`, where a Job is:
 
@@ -1372,7 +1412,8 @@ A `cluster_audit` job (§3.8; agent 0.6.0 or later, only to agents that report `
 
 **Results** — request `{ "results": [ { "plugin_uuid", "exit_code", "stdout", "stderr", "started_at", "finished_at", "timed_out", "truncated", "error": null | "spool_overflow" | "runner_unavailable" } ], "final": true | false }` → `{ "accepted": n, "duplicates": n }`.
 
-**Inventory** — `PUT /agent/{id}/inventory[?job_id=…]`, `Content-Encoding: gzip`, body `{ "os_info": { "os_id", "os_version_id", "os_pretty_name", "kernel_release", "architecture", "cpu_count", "memory_mb", "ip_addresses": [], "uptime_s", "raw": {} }, "packages": [ { "name", "version", "architecture", "status", "source", "installed_size_kb" } ], "list_sha256": "<hex SHA-256 of the UTF-8 lines name\\tversion\\tarchitecture\\tstatus\\n, sorted>" }` → 204.
+**Inventory** — `PUT /agent/{id}/inventory[?job_id=…]`, `Content-Encoding: gzip`, body `{ "os_info": { "os_id", "os_version_id", "os_pretty_name", "kernel_release", "architecture", "cpu_count", "memory_mb", "ip_addresses": [], "uptime_s", "raw": {} }, "packages": [ { "name", "version", "architecture", "status", "source", "installed_size_kb" } ], "list_sha256": "<hex SHA-256 of the UTF-8 lines name\\tversion\\tarchitecture\\tstatus\\n, sorted>", "listen_sockets": { "truncated": false, "items": [ { "protocol", "address", "port", "uid", "user_name", "inode" } ] } | null, "processes": { "truncated": false, "items": [ { "pid", "ppid", "uid", "user_name", "comm", "started_at" (RFC 3339), "systemd_unit" } ] } | null }` → 204.
+`listen_sockets` and `processes` are optional (§3.4): a missing member means an agent older than 0.7.0, `null` means the source failed; in both cases the manager keeps that host's previous rows. An agent sends the two members only to a manager whose latest heartbeat answer carried `server_version` 0.7.0 or later, because older managers do not accept them.
 
 **Rotate** → `{ "agent_token", "issued_at", "expires_at" }`.
 
@@ -1417,6 +1458,19 @@ Debian versions (`epoch:upstream-revision`) do not sort as text. Use the `debver
 
 The `package` table (name, version, source\_name) is the join point for v2 CVE matching against Ubuntu OVAL / Debian Security Tracker feeds. No schema change to inventory will be needed.
 
+### 7.5 Listening-socket and process search
+
+Owner decision 2026-12-10. Users can find which hosts listen on a port, or run a process, across the fleet in under 1 s for 10,000 hosts × 300 processes × 50 listening sockets.
+
+| Route | Params | Row |
+| --- | --- | --- |
+| `GET /api/v1/sockets/search` | `port` (exact) or `port_from` and `port_to`; `protocol` (`tcp`, `udp`); `address` (`any`, `loopback`, `non_loopback`, or an exact address); `user`; the host filters of §7.1 (`os`, `tag`, `host`, `agent_id`); `group_by` = `port` (host count per port and protocol) or `host` | `{ "protocol", "address", "port", "user_name", "agent_id", "hostname", "last_seen_at" }` |
+| `GET /api/v1/processes/search` | `q` (substring on `comm`, at least 3 characters) or `name` (exact); `user`; `unit`; the host filters of §7.1; `group_by` = `name` (host count per name) or `host` | `{ "comm", "pid", "user_name", "systemd_unit", "started_at", "agent_id", "hostname" }` |
+
+- Filters combine with AND, with the same paging, response shape and 400 rules as §7.1 (`q` and `name` together, or `port` with `port_from`/`port_to`, return 400). CSV exports are escaped as in §6.3.
+- Results reflect each host's last report; hosts that have never reported (agents older than 0.7.0) do not appear.
+- UI: the host page gets "Processes" and "Listening ports" tabs that show when each was last reported, "Not reported by this agent version" when it never was, and a truncated notice; the ports tab marks sockets added since the previous snapshot. The fleet search page gets "Ports" and "Processes" modes.
+
 ## 8. Security, Engineering Standards and Quality
 
 Because `.bit` files run shell commands that can read every file on every endpoint, the trust chain for those commands is the highest-risk part of the system and gets the strictest controls.
@@ -1454,6 +1508,7 @@ Because `.bit` files run shell commands that can read every file on every endpoi
 | Uploaded cluster-admin kubeconfigs (owner decision 2026-11-23) | Upload, replace and delete only by an admin with a TOTP session; encrypted with a vault key; never returned by the API, logged or put in a job payload, result or file; credentials only inline (no `exec`, `auth-provider` or file paths); fetched once per job by the chosen scanner only, kept in a sealed memory file, never on disk or swap; every use audit-logged and alerted. **Accepted risks:** anyone who controls the manager, its database together with the vault, or holds an admin TOTP session, controls every uploaded cluster; root on the scanner host can read a kubeconfig while its audit runs. |
 | ClusterMAX files | Redacted on the scanner before they leave it; only operator and admin download them; kept and deleted with their scan (§5.3). They hold host names, addresses and cluster details that redaction does not remove (accepted). |
 | Supply chain of the ClusterMAX collector | Pinned ClusterMAX commit and version, hash-pinned dependencies, recorded in the package (`/usr/share/doc/bitscan-agent/clustermax-SOURCE`); covered by the agent package's SHA-256; upgrades reviewed against the upstream diff |
+| Process and socket inventory visible to viewers (owner decision 2026-12-10) | Only process names, owning users, systemd units and listening addresses are collected, never command lines or environments, so no secrets from them reach the manager. **Accepted:** every viewer can see which services run and listen on which hosts, on the same terms as the package list. |
 | Secrets in config | Manager secrets from a vault or root-only files (§8.6), never in the repo |
 
 ### 8.2 Coding standards
@@ -1479,6 +1534,7 @@ Because `.bit` files run shell commands that can read every file on every endpoi
 | End-to-end | Enrol → approve enrolment → heartbeat → inventory → import → scan → results | Nightly, 3 VMs |
 | Load | 10,000 simulated agents heartbeating | p95 heartbeat < 200 ms |
 | Security | Expired, foreign and replayed jobs rejected by agent and runner; tokens rejected on the wrong route group; API tokens refused for sensitive actions, token creation and TOTP changes; non-admins refused for policy upload and delete; uploads with hostile file names stored safely; first result wins under concurrent retries; BIT015 / BIT102 rejections; agent refuses a manager certificate that fails verification or its pin | Every PR touching importer, auth, agent or runner |
+| Process and socket inventory | The agent never reads `/proc/<pid>/cmdline` or `environ` (a canary secret in a test process's command line and environment is absent from the upload and the spool); kernel threads excluded; only the host network namespace; limits and `truncated`; a `null` member keeps the previous rows; an upload without the members (agent N−1) leaves rows untouched; the members are sent only after a heartbeat answer with `server_version` 0.7.0 or later; sockets added and removed recorded in `inventory_snapshot`; host routes and both searches for a viewer, with filters, 400 rules and CSV escaping | Every PR touching inventory collection, ingestion or the search routes; `compat-a` and `compat-b` |
 | ClusterMAX scanner | The socket refuses any uid other than `bitscan`; a request with an unknown field, a variable outside the allow-list, a bad value, a second or unsealed descriptor is refused; a second request while one runs gets `BUSY`; the command line is exactly the fixed audit plus the one target flag; a kubeconfig is fetched once per job (a second fetch gets 409), exists only as a sealed memory file, never in any file, the spool, logs, results or files (checked with a canary token); `/run/cmax-work` is empty after each run; files are redacted and within their caps; a ClusterMAX profile is refused for schedules, operators and API tokens; jobs reach only agents 0.6.0 or later that report `"scanner"`; end to end on a k3s VM with an uploaded kubeconfig and on a standalone VM | Every PR touching the collector, the agent package, the scan routes or kubeconfigs; Ubuntu 22.04 and 24.04, amd64 |
 
 ### 8.4 Observability
