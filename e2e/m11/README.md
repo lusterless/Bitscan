@@ -7,7 +7,7 @@ Test harness (tester-owned) for TS §8.3 "End-to-end (nightly, 3 VMs): enrol →
 | Machine | What | Made by |
 | --- | --- | --- |
 | Runner | a hosted `ubuntu-24.04` runner (CI), or WSL2 for development | the workflow |
-| Manager host | systemd container `m11n-mgr` (image `m6b-mgrhost`, `e2e/m6/manager-host.Dockerfile`), installed by `deploy/runbooks/manager-install.md` through `e2e/m6/manager_walk.py`, with M6's OpenBao and HTTPS-sink test doubles (`e2e/m6/doubles.py`, #152 (c)) and the runbook's §1.1 lab CA made fresh each run | `nightly.py` (the walk) |
+| Manager host | systemd container `m11n-mgr` (image `m6b-mgrhost`, `e2e/m6/manager-host.Dockerfile`), installed by `deploy/runbooks/manager-install.md` through `e2e/m6/manager_walk.py`, with M6's HTTPS-sink test double (`e2e/m6/doubles.py`, #152 (c)) and the runbook's §1.1 lab CA made fresh each run | `nightly.py` (the walk) |
 | Two guests | QEMU/KVM, official Ubuntu 22.04 (`jammy`) and 24.04 (`noble`) cloud images, one fresh overlay each, destroyed afterwards (the stand-in VM form accepted for G76, decisions 2026-11-03 (4)) | `guests.sh` |
 
 The guests reach the manager as `bitscan-mgr.test` → `10.0.2.2:18443`. That is QEMU user networking to the runner, where the manager container publishes `127.0.0.1:18443`. Agents install from `/etc/bitscan/install.env` (agent-install.md §3c) with `CA_FILE`; the 24.04 guest also uses the SPKI pin (#152 (d)). The policy is the SR §1.1 canonical example, extracted byte for byte from `docs/spec/bit_Schema_Reference.md` (#152 (e)). The `bits/samples/` files join only after #111 is answered.

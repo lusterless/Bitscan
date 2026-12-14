@@ -38,7 +38,6 @@ from .certs import make_pki
 from .conftest import PgServer, own_migrated_server
 from .contract import loader
 from .fake_sink import https_sink, server_context
-from .fake_vault import fake_vault
 from .test_auth_dependencies import api_routes
 from .test_cli_users_pg import run as run_users
 from .test_invariants_m3 import (
@@ -49,7 +48,7 @@ from .test_invariants_m3 import (
     spec_violations,
 )
 from .test_inventory_ingest import oracle_sha256, os_info
-from .test_serve_linux import CANARY_VAULT, Serve, env_for, free_port, https_get
+from .test_serve_linux import Serve, env_for, free_port, https_get
 
 pytestmark = pytest.mark.pg
 
@@ -212,11 +211,8 @@ def live(
     folder = built()
     tmp = tmp_path_factory.mktemp("sec-m5")
     pki = make_pki(tmp / "pki")
-    sink_leaf, vault_leaf, leaf = pki.leaf("sink"), pki.leaf("vault"), pki.leaf("srv")
-    with (
-        https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-        fake_vault(server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT) as v,
-    ):
+    sink_leaf, leaf = pki.leaf("sink"), pki.leaf("srv")
+    with https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink:
         port = free_port()
         run = tmp / "run"
         run.mkdir()
@@ -227,7 +223,6 @@ def live(
             leaf,
             f"https://localhost:{sink.port}/audit",
             port,
-            BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{v.port}",
         )
         s = start_serve(env, run, folder, port, pki.ca, leaf.cert, leaf.key)
         try:

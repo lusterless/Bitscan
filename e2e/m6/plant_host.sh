@@ -52,7 +52,7 @@ verdict CHK-M6-324 "runbook: manager.env 0644 -> mode row" $? "$(grep -E '^FAIL'
 x 'rm -rf /etc/bitscan && cp -a /root/etc-bitscan.bak /etc/bitscan'
 
 # CHK-M6-325: LoadCredential=migrate_dsn added to the installed bitscan-manager.service
-x 'sed -i "/^LoadCredential=vault_token:/a LoadCredential=migrate_dsn:/etc/bitscan/secrets/migrate.dsn" /etc/systemd/system/bitscan-manager.service'
+x 'sed -i "/^LoadCredential=data_key:/a LoadCredential=migrate_dsn:/etc/bitscan/secrets/migrate.dsn" /etc/systemd/system/bitscan-manager.service'
 restart >/dev/null
 out=$($CHECK 2>&1)
 grep -q '^FAIL CHK-M6-053 installed units byte-identical' <<<"$out" && grep -q '^FAIL CHK-M6-056 the service.s credentials folder holds exactly' <<<"$out" &&

@@ -74,7 +74,7 @@ def main() -> int:  # noqa: PLR0915
 
     arch = mw.root("cat /etc/postgresql/16/main/conf.d/bitscan-archive.conf; ls /var/lib/postgresql/wal-archive | wc -l")[1]
     mw.root(f"cd /var/backups/bitscan && for f in base-{day}*.tar.gpg; do mv \"$f\" \"o2-old-$f\"; done 2>/dev/null; true")
-    rc, out = mw.sh(B[2][1], timeout=600)
+    rc, out = mw.sh(mw.pick(B, "sh", "pg_basebackup"), timeout=600)
     mw.row(C, "fresh base backup as written (archiving on)", "rc 0", f"rc {rc}; archive conf: {arch.strip()}; {out[-150:]}", rc == 0)
     psql("select pg_switch_wal()")
     time.sleep(3)
@@ -96,11 +96,11 @@ def main() -> int:  # noqa: PLR0915
     time.sleep(5)
 
     # PITR to the target, as written
-    rc, out = mw.sh(B[4][1].replace("YYYY-MM-DD", day), timeout=600)
-    conf = B[5][1].strip().replace("2026-10-25 14:30:00+00", target) + "\n"
+    rc, out = mw.sh(mw.pick(B, "sh", "main.before-pitr").replace("YYYY-MM-DD", day), timeout=600)
+    conf = mw.pick(B, "text", "restore_command").strip().replace("2026-10-25 14:30:00+00", target) + "\n"
     mw.stage("bitscan-recovery.conf", conf)
     rc2, _ = mw.sh("sudoedit /etc/postgresql/16/main/conf.d/bitscan-recovery.conf", env={"SUDO_EDITOR": "/home/admin/bin/m6b-editor", "M6B_STAGE": "bitscan-recovery.conf"})
-    rc3, _ = mw.sh(B[6][1], timeout=300)
+    rc3, _ = mw.sh(mw.pick(B, "sh", "recovery.signal"), timeout=300)
     time.sleep(6)
     max2 = psql("select max(audit_id) from audit_log")
     seq = psql("select last_value || ' (is_called ' || is_called || ')' from audit_log_audit_id_seq")

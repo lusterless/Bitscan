@@ -158,9 +158,7 @@ def test_console_script_refuses(argv: list[str]) -> None:
 SERVE_VARS = (
     "BITSCAN_DB_DSN_FILE",
     "BITSCAN_RETENTION_DSN_FILE",
-    "BITSCAN_VAULT_ADDR",
-    "BITSCAN_TOTP_KEY_REF",
-    "BITSCAN_VAULT_TOKEN_FILE",
+    "BITSCAN_DATA_KEY_FILE",
     "BITSCAN_TLS_CERT_FILE",
     "BITSCAN_TLS_KEY_FILE",
     "BITSCAN_AUDIT_SINK",
@@ -183,7 +181,16 @@ def test_serve_without_config_names_every_variable_and_binds_nothing(
     code, db, read = _guarded_run(monkeypatch, ["serve"])
     assert code == 2
     assert MIGRATE not in read
-    assert set(read) <= set(SERVE_VARS) | {"BITSCAN_LISTEN", "BITSCAN_BITS_DIR"}
+    # The three removed vault variables are only probed (for the one-line
+    # "ignoring" warning, TS §8.6 Data key); nothing else is read.
+    leftover = {
+        "BITSCAN_VAULT_ADDR",
+        "BITSCAN_TOTP_KEY_REF",
+        "BITSCAN_VAULT_TOKEN_FILE",
+    }
+    assert (
+        set(read) <= set(SERVE_VARS) | {"BITSCAN_LISTEN", "BITSCAN_BITS_DIR"} | leftover
+    )
     err = capsys.readouterr().err
     for name in SERVE_VARS:
         assert name in err, name

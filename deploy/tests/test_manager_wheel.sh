@@ -190,12 +190,11 @@ openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=localh
 printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' >leaf.ext
 openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile leaf.ext -out leaf.pem >/dev/null 2>&1
 cd / || exit 2
-printf 'vault-token-not-used\n' >"$W/creds/vault_token"; chmod 600 "$W/creds/vault_token"
+head -c 32 /dev/urandom | base64 >"$W/creds/data_key"; chmod 600 "$W/creds/data_key"   # TS §8.6 Data key
 install -d -m 0700 /var/lib/bitscan/audit-queue; mkdir -p "$W/bits/uploaded"
 start_serve() { # start_serve VENV LOG -> SERVE_PID; ready on /healthz
     BITSCAN_DB_DSN_FILE=$W/creds/app_dsn BITSCAN_RETENTION_DSN_FILE=$W/creds/retention_dsn \
-    BITSCAN_VAULT_ADDR=https://127.0.0.1:1 BITSCAN_TOTP_KEY_REF=bitscan-totp \
-    BITSCAN_VAULT_TOKEN_FILE=$W/creds/vault_token BITSCAN_TLS_CERT_FILE=$W/pki/leaf.pem \
+    BITSCAN_DATA_KEY_FILE=$W/creds/data_key BITSCAN_TLS_CERT_FILE=$W/pki/leaf.pem \
     BITSCAN_TLS_KEY_FILE=$W/pki/leaf.key BITSCAN_AUDIT_SINK=https://127.0.0.1:2/audit \
     BITSCAN_LISTEN=127.0.0.1:18444 BITSCAN_BITS_DIR=$W/bits \
         "$1/bitscan-manager" serve >"$2" 2>&1 &
@@ -222,6 +221,35 @@ code=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$W/pki/ca.pem" https://l
 is "$code" 404 "an unknown asset is 404"
 ! grep -q "web ui not built" "$W/serve.log"; ok $? "serve with the UI wheel does not log 'web ui not built'"
 stop_serve
+
+# REQ-293, REQ-294 (TS §8.6 Data key): the wheel carries `cryptography`; a bad key file stops serve (exit 2,
+# the variable named, no key text); the removed vault variables are ignored with one warning
+printf 'CANARY-not-a-key\n' >"$W/creds/bad_key"; chmod 600 "$W/creds/bad_key"
+BITSCAN_DB_DSN_FILE=$W/creds/app_dsn BITSCAN_RETENTION_DSN_FILE=$W/creds/retention_dsn \
+    BITSCAN_DATA_KEY_FILE=$W/creds/bad_key BITSCAN_TLS_CERT_FILE=$W/pki/leaf.pem \
+    BITSCAN_TLS_KEY_FILE=$W/pki/leaf.key BITSCAN_AUDIT_SINK=https://127.0.0.1:2/audit \
+    BITSCAN_LISTEN=127.0.0.1:18445 BITSCAN_BITS_DIR=$W/bits \
+    "$V/bitscan-manager" serve >"$W/badkey.log" 2>&1
+is "$?" 2 "serve with a malformed data key file exits 2"
+grep -q "BITSCAN_DATA_KEY_FILE" "$W/badkey.log"; ok $? "the start-up error names BITSCAN_DATA_KEY_FILE"
+! grep -q "CANARY-not-a-key" "$W/badkey.log"; ok $? "the key file's content is not echoed"
+BITSCAN_DB_DSN_FILE=$W/creds/app_dsn BITSCAN_RETENTION_DSN_FILE=$W/creds/retention_dsn \
+    BITSCAN_DATA_KEY_FILE=$W/creds/data_key BITSCAN_TLS_CERT_FILE=$W/pki/leaf.pem \
+    BITSCAN_TLS_KEY_FILE=$W/pki/leaf.key BITSCAN_AUDIT_SINK=https://127.0.0.1:2/audit \
+    BITSCAN_LISTEN=127.0.0.1:18444 BITSCAN_BITS_DIR=$W/bits \
+    BITSCAN_VAULT_ADDR=https://vault-leftover.example BITSCAN_TOTP_KEY_REF=leftover-ref \
+    BITSCAN_VAULT_TOKEN_FILE=/nonexistent/leftover-token \
+    "$V/bitscan-manager" serve >"$W/leftover.log" 2>&1 &
+SERVE_PID=$!
+for i in $(seq 1 60); do
+    curl -s -o /dev/null --cacert "$W/pki/ca.pem" https://localhost:18444/healthz && break
+    sleep 0.5
+done
+curl -s -o /dev/null --cacert "$W/pki/ca.pem" https://localhost:18444/healthz; ok $? "serve starts with the three removed vault variables still set"
+stop_serve
+is "$(grep -c 'ignoring' "$W/leftover.log")" 1 "one warning line about the leftover variables"
+grep 'ignoring' "$W/leftover.log" | grep -q "BITSCAN_VAULT_ADDR" && grep 'ignoring' "$W/leftover.log" | grep -q "BITSCAN_TOTP_KEY_REF" && grep 'ignoring' "$W/leftover.log" | grep -q "BITSCAN_VAULT_TOKEN_FILE"; ok $? "the warning names the three variables"
+! grep -q "vault-leftover.example\|leftover-ref\|leftover-token" "$W/leftover.log"; ok $? "the warning shows names only, never values"
 
 if [ -n "$WHEEL_NOUI" ] && [ -f "$WHEEL_NOUI" ]; then
     python3.12 -m venv "$W/venv2"

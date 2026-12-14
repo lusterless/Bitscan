@@ -7,6 +7,10 @@ session come from 0600 files, and printed output masks every bs?_ token.
   mgr_api.py admin  --url U --ca CA --user NAME --password-file F --state S
       sign in, enrol TOTP (start + confirm), sign in again with a code; the
       TOTP-verified session, the seed and the last used step go to S (0600).
+  mgr_api.py signin --url U --ca CA --user NAME --password-file F --state S
+      sign in with the password and a fresh TOTP code from the state file (the
+      manager decrypts the stored seed with its data key, TS §8.6); a 200 with a
+      TOTP-verified session replaces the token in S.
   mgr_api.py call   --url U --ca CA --state S METHOD PATH [--body JSON] [--save-token FILE]
       one call with the session (or --token-file T); prints `<status> <json>`.
   mgr_api.py tls    --host H --port P --ca CA
@@ -110,6 +114,20 @@ def cmd_admin(a: argparse.Namespace) -> int:
     return 0 if st == 200 else 1
 
 
+def cmd_signin(a: argparse.Namespace) -> int:
+    pw = Path(a.password_file).read_text().rstrip("\n")
+    state = json.loads(Path(a.state).read_text())
+    c = Client(a.url, a.ca)
+    body = {"username": a.user, "password": pw, "totp_code": next_code(state)}
+    st, out = c.call("POST", "/api/v1/auth/login", body, token="")
+    print("login with a TOTP code:", st, mask(json.dumps({k: v for k, v in (out or {}).items() if k != "token"})))
+    if st != 200 or not isinstance(out, dict) or not out.get("totp_verified"):
+        return 1
+    state["token"] = out["token"]
+    write_private(Path(a.state), json.dumps(state))
+    return 0
+
+
 def cmd_call(a: argparse.Namespace) -> int:
     tok = Path(a.token_file).read_text().strip() if a.token_file else json.loads(Path(a.state).read_text())["token"]
     st, out = Client(a.url, a.ca, tok, a.machine_id or "").call(a.method, a.path, json.loads(a.body) if a.body else None)
@@ -136,6 +154,9 @@ def main() -> int:
     p = sub.add_parser("admin")
     for k in ("--url", "--ca", "--user", "--password-file", "--state"):
         p.add_argument(k, required=True)
+    p = sub.add_parser("signin")
+    for k in ("--url", "--ca", "--user", "--password-file", "--state"):
+        p.add_argument(k, required=True)
     p = sub.add_parser("call")
     p.add_argument("--url", required=True)
     p.add_argument("--ca", required=True)
@@ -151,7 +172,7 @@ def main() -> int:
     p.add_argument("--port", type=int, default=8443)
     p.add_argument("--ca", required=True)
     a = ap.parse_args()
-    return {"admin": cmd_admin, "call": cmd_call, "tls": cmd_tls}[a.cmd](a)
+    return {"admin": cmd_admin, "signin": cmd_signin, "call": cmd_call, "tls": cmd_tls}[a.cmd](a)
 
 
 if __name__ == "__main__":

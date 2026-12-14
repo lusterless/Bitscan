@@ -596,7 +596,6 @@ def test_lifecycle_opens_the_retention_pool_after_the_app_pool_and_closes_it_aft
         rec.part("db", "open", "close"),
         rec.part("shipper", "start", "stop"),
         rec.part("flusher", "start", "stop"),
-        rec.part("cipher", "close"),
         (None, Path("c"), Path("k")),  # type: ignore[arg-type]
         rec.part("scheduler", "start", "stop"),
         retention_db=rec.part("rdb", "open", "close"),
@@ -695,9 +694,7 @@ def test_no_variable_toggles_the_retention_job() -> None:
     assert names == {
         "BITSCAN_DB_DSN_FILE",
         "BITSCAN_RETENTION_DSN_FILE",
-        "BITSCAN_VAULT_ADDR",
-        "BITSCAN_TOTP_KEY_REF",
-        "BITSCAN_VAULT_TOKEN_FILE",
+        "BITSCAN_DATA_KEY_FILE",
         "BITSCAN_TLS_CERT_FILE",
         "BITSCAN_TLS_KEY_FILE",
         "BITSCAN_AUDIT_SINK",

@@ -503,7 +503,6 @@ def test_serve_lifecycle_starts_the_scheduler_after_the_pool_and_stops_it_first(
         rec.part("db", "open", "close"),
         rec.part("shipper", "start", "stop"),
         rec.part("flusher", "start", "stop"),
-        rec.part("cipher", "close"),
         (None, Path("c"), Path("k")),  # type: ignore[arg-type]
         rec.part("scheduler", "start", "stop"),
     )
@@ -523,7 +522,7 @@ def test_serve_lifecycle_starts_the_scheduler_after_the_pool_and_stops_it_first(
     assert stopped.index("scheduler.stop") < stopped.index("db.close")
     assert stopped[-1] == "db.close"
     assert sorted(stopped) == sorted(
-        ["scheduler.stop", "flusher.stop", "shipper.stop", "cipher.close", "db.close"]
+        ["scheduler.stop", "flusher.stop", "shipper.stop", "db.close"]
     )
 
 

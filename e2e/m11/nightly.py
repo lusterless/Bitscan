@@ -9,7 +9,7 @@ runner, or WSL2 for development), with the system python3 (stdlib only):
 
 The three machines of TS §8.3 L1283: the manager host (a systemd container
 installed by deploy/runbooks/manager-install.md through e2e/m6/manager_walk.py,
-with M6's OpenBao and HTTPS-sink doubles, #152 (c)) and two QEMU/KVM guests
+with M6's HTTPS-sink double, #152 (c)) and two QEMU/KVM guests
 from the official Ubuntu 22.04 and 24.04 cloud images (e2e/m11/guests.sh, one
 fresh overlay each). The guests reach the manager as bitscan-mgr.test ->
 10.0.2.2:18443 (QEMU user networking to the host, where the manager container

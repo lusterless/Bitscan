@@ -41,10 +41,8 @@ from .certs import make_pki
 from .conftest import PgServer
 from .contract import loader
 from .fake_sink import https_sink, server_context
-from .fake_vault import fake_vault
 from .test_cli_users_pg import run as run_users
 from .test_serve_linux import (
-    CANARY_VAULT,
     client_context,
     env_for,
     free_port,
@@ -288,11 +286,8 @@ def listed(w: Walk, label: str, path: str, token: str, agent: str) -> list[Any]:
 @pytest.fixture
 def walk(migrated_db: PgServer, tmp_path: Path) -> Iterator[tuple[Walk, Any, Any]]:
     pki = make_pki(tmp_path / "pki")
-    sink_leaf, vault_leaf, serve_leaf = (pki.leaf(n) for n in ("sink", "vault", "srv"))
-    with (
-        https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-        fake_vault(server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT) as v,
-    ):
+    sink_leaf, serve_leaf = (pki.leaf(n) for n in ("sink", "srv"))
+    with https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink:
         port = free_port()
         env = env_for(
             migrated_db,
@@ -301,7 +296,6 @@ def walk(migrated_db: PgServer, tmp_path: Path) -> Iterator[tuple[Walk, Any, Any
             serve_leaf,
             f"https://localhost:{sink.port}/audit",
             port,
-            BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{v.port}",
         )
         planted_enrolled = plant(migrated_db, "enrolled", None)
         s = start(env, tmp_path, port, pki, serve_leaf)

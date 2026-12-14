@@ -4,7 +4,8 @@
 #   cert96   #96 fact check: new tls.crt/tls.key, `systemctl reload`; records PID,
 #            the credential copy's hash and the leaf a new connection presents
 #   cert     §2 as written (cp + restart): a new connection presents the new leaf
-#   vault    §3 as written (sudoedit vault.token + restart) with the fake rotated
+#   datakey  §3 as the runbook says: a data.key that does not match the database makes TOTP
+#            sign-in answer 503 and changes nothing; restoring the key file and restarting recovers
 # Blocks are taken verbatim from deploy/runbooks/manager-operations.md where the
 # step has one; WORK holds pki/ and secrets/ from manager_walk.py. Prints
 # PASS/FAIL/FACT lines and a total; exit 1 on a FAIL.
@@ -51,55 +52,45 @@ for step in "$@"; do
 		res CHK-M6-082 $? "§2 as written (cp onto the 0600 files, restart): a new connection presents the new certificate" "block [$(tr '\n' ';' <<<"$block")] $out; PID $p0 -> $p1; leaf ${l1:0:16} want ${new:0:16}; readyz $r; $modes"
 		adm 'rm -f new-manager.key'
 		;;
-	vault)
-		newtok="m6b-vault2-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-		printf '%s\n' "$newtok" >"$W/secrets/vault_token2"
-		chmod 600 "$W/secrets/vault_token2"
-		# the fake: the new token replaces the old one (create new + revoke old, as OpenBao would
-		# end up; the fake reads its token file on every request, the Transit key is unchanged)
-		docker cp "$W/secrets/vault_token2" "$CT:/opt/m6b/vault.token"
-		x 'chmod 600 /opt/m6b/vault.token'
-		pre=$(adm "python3.12 -I - <<'EOF'
+	datakey)
+		# §3: "the stored values can't be decrypted. Sign-in of users with TOTP ... answer 503. Recovery:
+		# restore the key from your backup." The key itself never goes to the output.
+		signin() { adm "python3.12 -I - <<'EOF'
 import json, sys
 sys.path.insert(0, '/opt/m6b')
 import mgr_api
 st = json.load(open('/home/admin/stage/session.json'))
 c = mgr_api.Client('https://bitscan-mgr.test:8443', '/home/admin/rel/manager-ca.pem')
-pw = open('/home/admin/stage/admin_pw').read().rstrip('\n')
+pw = open('/home/admin/stage/admin_pw').read().rstrip('\\n')
 s, out = c.call('POST', '/api/v1/auth/login', {'username': 'alice', 'password': pw, 'totp_code': mgr_api.next_code(st)}, token='')
 json.dump(st, open('/home/admin/stage/session.json', 'w'))
-print('login with TOTP, fake rotated, manager still on the old token:', s)
-EOF")
-		echo "INFO CHK-M6-083 $pre"
-		docker cp "$W/secrets/vault_token2" "$CT:/home/admin/stage/vault.token"
-		x 'chown admin:admin /home/admin/stage/vault.token; chmod 600 /home/admin/stage/vault.token'
-		block=$(awk '/^## 3\./{f=1} f && /^```sh$/{b=1; next} b && /^```$/{exit} b' "$W/tree/deploy/runbooks/manager-operations.md")
-		p0=$(x 'systemctl show -p MainPID --value bitscan-manager')
-		out=$(docker exec -i -u admin -w /home/admin/rel -e SUDO_EDITOR=/home/admin/bin/m6b-editor -e M6B_STAGE=vault.token "$CT" bash -o pipefail -c "$block" 2>&1; echo "rc=$?")
-		r=$(ready)
-		p1=$(x 'systemctl show -p MainPID --value bitscan-manager')
-		x 'rm -f /home/admin/stage/vault.token'
-		pw=$(cat "$W/secrets/admin_pw")
-		# a TOTP sign-in needs OpenBao decrypt with the new token
-		login=$(adm "python3.12 -I - <<'EOF'
-import json, sys, time
-sys.path.insert(0, '/opt/m6b')
-import mgr_api
-st = json.load(open('/home/admin/stage/session.json'))
-c = mgr_api.Client('https://bitscan-mgr.test:8443', '/home/admin/rel/manager-ca.pem')
-pw = open('/home/admin/stage/admin_pw').read().rstrip('\n')
-s, out = c.call('POST', '/api/v1/auth/login', {'username': 'alice', 'password': pw, 'totp_code': mgr_api.next_code(st)}, token='')
-json.dump(st, open('/home/admin/stage/session.json', 'w'))
-print('login with TOTP after the token change:', s, (out or {}).get('totp_verified') if isinstance(out, dict) else out)
-EOF")
-		mode=$(x 'stat -c "%U:%G %a" /etc/bitscan/secrets/vault.token; cmp -s /etc/bitscan/secrets/vault.token /opt/m6b/vault.token && echo same-as-fake')
-		grep -q 'rc=0' <<<"$out" && [ "$r" = '{"status":"ok"}' ] && [ "$p0" != "$p1" ] && grep -q 'after the token change: 200 True' <<<"$login" && grep -q 'root:root 600' <<<"$mode" && grep -q same-as-fake <<<"$mode"
-		res CHK-M6-083 $? "§3 as written (sudoedit vault.token, restart): restarted, /readyz 200, TOTP sign-in decrypts with the new token" "block [$(tr '\n' ';' <<<"$block")] $out; PID $p0 -> $p1; readyz $r; $login; $mode"
+print('login with TOTP:', s, (out or {}).get('totp_verified') if isinstance(out, dict) else out)
+EOF"; }
+		x 'install -o root -g root -m 0600 /etc/bitscan/secrets/data.key /root/data.key.orig'
+		before=$(x 'sha256sum /etc/bitscan/secrets/data.key | cut -c1-16')
+		t0=$(x 'date -u "+%Y-%m-%d %H:%M:%S"')
+		x 'head -c 32 /dev/urandom | base64 > /etc/bitscan/secrets/data.key; chmod 600 /etc/bitscan/secrets/data.key; systemctl restart bitscan-manager'
+		r1=$(ready)
+		wrong=$(signin)
+		users=$(x 'sudo -u postgres psql -X -At -d bitscan -c "select count(*) from app_user where totp_secret_enc is not null"')
+		# TASK-265 r2: one WARNING JSON line with the cause and a request_id; and the journal since
+		# t0 holds no key (old or new), no user name and no password. The patterns go in a
+		# root-only file, never on a command line.
+		x 'umask 077; { head -1 /root/data.key.orig; head -1 /etc/bitscan/secrets/data.key; echo alice; cat /home/admin/stage/admin_pw; } | sed "/^$/d" > /root/leak.pat'
+		jr=$(x "journalctl -u bitscan-manager --since \"$t0 UTC\" --no-pager -o cat | grep -c 'data key unavailable: ciphertext does not match the data key'")
+		jl=$(x "journalctl -u bitscan-manager --since \"$t0 UTC\" --no-pager -o cat | grep 'data key unavailable' | head -1")
+		jleak=$(x "journalctl --no-pager --since \"$t0 UTC\" -o cat | grep -cFf /root/leak.pat; rm -f /root/leak.pat")
+		x 'install -o root -g root -m 0600 /root/data.key.orig /etc/bitscan/secrets/data.key; rm -f /root/data.key.orig; systemctl restart bitscan-manager'
+		r2=$(ready)
+		right=$(signin)
+		after=$(x 'sha256sum /etc/bitscan/secrets/data.key | cut -c1-16')
+		[ "$r1" = '{"status":"ok"}' ] && [ "$r2" = '{"status":"ok"}' ] && grep -q 'login with TOTP: 503' <<<"$wrong" && grep -q 'login with TOTP: 200 True' <<<"$right" && [ "$before" = "$after" ] && [ "${users:-0}" -ge 1 ] && [ "$jr" = 1 ] && grep -q '"level": "WARNING"' <<<"$jl" && grep -qE '"request_id": "[0-9a-f-]{36}"' <<<"$jl" && [ "$jleak" = 0 ]
+		res CHK-M12-023 $? "§3: a data.key that does not match the database -> TOTP sign-in 503 and one journal line with the cause (no key, user name or password in the journal); the original key restored -> 200" "wrong key: [$wrong] (journal lines naming the cause: $jr; line: $(tr -d '\n' <<<"$jl" | cut -c1-260); journal lines with a secret pattern: $jleak); readyz $r1; original key back (same hash $before/$after): [$right]; readyz $r2; users with TOTP $users"
 		;;
 	upgrade)
 		# §1 steps 2-4 as written, degenerate upgrade (0.1.1 -> 0.1.0); the agent part is ops_upgrade.py
 		mdf="$W/tree/deploy/runbooks/manager-operations.md"
-		blk() { python3 -I -c "import re,sys,textwrap; t=open(sys.argv[1]).read(); s=t[t.index('## 1.'):t.index('## 2.')]; b=re.findall(r'^ *\`\`\`sh\n(.*?)^ *\`\`\`\$', s, re.S|re.M); print(textwrap.dedent(b[int(sys.argv[2])]), end='')" "$mdf" "$1"; }
+		blk() { python3 -I -c "import re,sys,textwrap; t=open(sys.argv[1]).read(); s=t[t.index('## 1.'):t.index('### One-time')]; b=re.findall(r'^ *\`\`\`sh\n(.*?)^ *\`\`\`\$', s, re.S|re.M); print(textwrap.dedent(b[int(sys.argv[2])]), end='')" "$mdf" "$1"; }
 		p0=$(x 'systemctl show -p MainPID --value bitscan-manager')
 		out2=$(adm "$(blk 0 | sed 's/0\.1\.1/0.1.0/g')"; echo "rc=$?")
 		out3=$(adm "$(blk 1)"; echo "rc=$?")

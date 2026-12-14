@@ -31,6 +31,8 @@ from bitscan_manager.runtime import (
     get_runtime,
 )
 
+from .data_key_support import SwitchableCipher
+
 CANARY = "CANARY-pw-5e1c0b7d93a24f68"
 DSN = (
     "host=127.0.0.1 port=1 dbname=bitscan user=bitscan_app"
@@ -70,12 +72,8 @@ class FakeDb:
         return True
 
 
-class FakeCipher:
-    def encrypt(self, seed: bytes) -> str:
-        return "vault:v1:" + seed.hex()
-
-    def decrypt(self, ciphertext: str) -> bytes:
-        return bytes.fromhex(ciphertext.removeprefix("vault:v1:"))
+class FakeCipher(SwitchableCipher):
+    """The real data key cipher with a fixed test key."""
 
 
 class FakeGate:

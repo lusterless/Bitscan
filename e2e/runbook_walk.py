@@ -1,6 +1,6 @@
 """CHK-M4-275 (REQ-110 (1)): walk through deploy/runbooks/agent-install.md on
 clean Ubuntu 24.04 systemd containers against the real M3 manager (`serve`
-from this tree, real PostgreSQL 16, HTTPS with a private CA; fake OpenBao and
+from this tree, real PostgreSQL 16, HTTPS with a private CA; a data key file and the fake
 audit sink from manager/tests). Every runbook command is run as written,
 except: commands run as root through `docker exec` (so `sudo` is dropped), and
 `sudoedit` is replaced by writing the shown content into the file it created.
@@ -38,9 +38,8 @@ from bitscan_manager.auth.totp import code_at, step_at
 from tests.certs import make_pki
 from tests.conftest import own_migrated_server
 from tests.fake_sink import https_sink, server_context
-from tests.fake_vault import fake_vault
 from tests.test_cli_users_pg import run as run_users
-from tests.test_serve_linux import CANARY_VAULT, env_for, free_port, https_get, start, wait_ready
+from tests.test_serve_linux import env_for, free_port, https_get, start, wait_ready
 
 V1 = "/api/v1"
 IMAGE = "m4b-sysd-u24"
@@ -223,18 +222,17 @@ def walk(deb_dir: Path, work: Path) -> None:  # noqa: PLR0915
     deb = next(deb_dir.glob("bitscan-agent_*_amd64.deb"))
     version = deb.name.split("_")[1]
     pki = make_pki(work / "pki")
-    sink_leaf, vault_leaf = pki.leaf("sink"), pki.leaf("vault")
+    sink_leaf = pki.leaf("sink")
     mgr_leaf = pki.leaf("mgr", sans="DNS:mgr.example,DNS:localhost,IP:127.0.0.1")
     creds = work / "pgcreds"
     creds.mkdir()
     with (
         own_migrated_server(creds) as pg,
         https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-        fake_vault(server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT) as vault,
     ):
         port = free_port()
         env = env_for(pg, work, pki, mgr_leaf, f"https://localhost:{sink.port}/audit", port,
-                      BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{vault.port}", BITSCAN_LISTEN=f"0.0.0.0:{port}")
+                      BITSCAN_LISTEN=f"0.0.0.0:{port}")
         serve = start(env, work, port, pki, mgr_leaf)
         try:
             wait_ready(serve)

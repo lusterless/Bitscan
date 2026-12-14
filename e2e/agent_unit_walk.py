@@ -1,7 +1,7 @@
 """CHK-M4-264 (TP-M4-21; REQ-103, TS §3.7): bitscan-agent from the .deb under
 the verbatim bitscan-agent.service (user bitscan, ProtectSystem=strict) on a
 clean Ubuntu systemd container, against the real M3 manager (`serve` from this
-tree, PostgreSQL 16, HTTPS from a private CA in ca_file; fake OpenBao and audit
+tree, PostgreSQL 16, HTTPS from a private CA in ca_file; a data key file and the audit
 sink from manager/tests), set up as in e2e/runbook_walk.py.
 
 Checks: enrols (approved), heartbeats, uploads inventory for the inventory job;
@@ -31,8 +31,7 @@ from runbook_walk import V1, Host, Manager, row
 from tests.certs import make_pki
 from tests.conftest import own_migrated_server
 from tests.fake_sink import https_sink, server_context
-from tests.fake_vault import fake_vault
-from tests.test_serve_linux import CANARY_VAULT, env_for, free_port, start, wait_ready
+from tests.test_serve_linux import env_for, free_port, start, wait_ready
 
 UNIT = Path(__file__).resolve().parents[1] / "deploy" / "systemd" / "bitscan-agent.service"
 
@@ -50,18 +49,17 @@ def run(deb_dir: Path, image: str, label: str, work: Path) -> None:
     deb = next(deb_dir.glob("bitscan-agent_*_amd64.deb"))
     version = deb.name.split("_")[1]
     pki = make_pki(work / "pki")
-    sink_leaf, vault_leaf = pki.leaf("sink"), pki.leaf("vault")
+    sink_leaf = pki.leaf("sink")
     mgr_leaf = pki.leaf("mgr", sans="DNS:mgr.example,DNS:localhost,IP:127.0.0.1")
     creds = work / "pgcreds"
     creds.mkdir()
     with (
         own_migrated_server(creds) as pg,
         https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-        fake_vault(server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT) as vault,
     ):
         port = free_port()
         env = env_for(pg, work, pki, mgr_leaf, f"https://localhost:{sink.port}/audit", port,
-                      BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{vault.port}", BITSCAN_LISTEN=f"0.0.0.0:{port}")
+                      BITSCAN_LISTEN=f"0.0.0.0:{port}")
         serve = start(env, work, port, pki, mgr_leaf)
         try:
             wait_ready(serve)

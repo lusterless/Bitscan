@@ -3,7 +3,8 @@
 Checks CHK-M2-250 to CHK-M2-263b of tests/m2/test-plan.md. TS §8.7 L1343
 (HTTPS only; SIGHUP reloads the certificate), TS §6 L1056 (TLS 1.2+), TS §8.6
 (serve variables; never the migrate DSN), REQ-057 (1)-(7), #55 (d) (proxy
-headers ignored), #58 (a) (vault down: serve still starts), decisions
+headers ignored), TS §8.6 "Data key" (a bad key file exits 2; leftover vault variables
+are ignored with one warning), decisions
 2026-10-21/22 (graceful SIGTERM exits 0; no canary from uvicorn's own loggers;
 flusher keeps failed entries, at most 10,000).
 """
@@ -29,6 +30,7 @@ import pytest
 from .canary import new_canary, sweep
 from .certs import Leaf, Pki, make_pki
 from .conftest import PgServer, cli_path, own_migrated_server
+from .data_key_support import new_key_b64
 from .fake_sink import https_sink, server_context
 
 if not hasattr(signal, "SIGHUP"):
@@ -141,7 +143,7 @@ def pki(tmp_path_factory: pytest.TempPathFactory) -> Pki:
 
 
 CANARY_PW = new_canary("dsnpw")
-CANARY_VAULT = new_canary("vaulttok")
+CANARY_KEY = new_key_b64()  # the data key file content (a base64 canary)
 
 
 def env_for(
@@ -157,15 +159,13 @@ def env_for(
     creds.mkdir(exist_ok=True)
     (creds / "app_dsn").write_text(server.dsn("bitscan_app"))
     (creds / "retention_dsn").write_text(server.dsn("bitscan_retention"))
-    (creds / "vault_token").write_text(CANARY_VAULT)
+    (creds / "data_key").write_text(CANARY_KEY + "\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("BITSCAN_")}
     env.update(
         {
             "BITSCAN_DB_DSN_FILE": str(creds / "app_dsn"),
             "BITSCAN_RETENTION_DSN_FILE": str(creds / "retention_dsn"),
-            "BITSCAN_VAULT_ADDR": "https://127.0.0.1:1",
-            "BITSCAN_TOTP_KEY_REF": "bitscan-totp",
-            "BITSCAN_VAULT_TOKEN_FILE": str(creds / "vault_token"),
+            "BITSCAN_DATA_KEY_FILE": str(creds / "data_key"),
             "BITSCAN_TLS_CERT_FILE": str(leaf.cert),
             "BITSCAN_TLS_KEY_FILE": str(leaf.key),
             "BITSCAN_AUDIT_SINK": sink_url,
@@ -234,9 +234,7 @@ def running(
 SERVE_VARS = [
     "BITSCAN_DB_DSN_FILE",
     "BITSCAN_RETENTION_DSN_FILE",
-    "BITSCAN_VAULT_ADDR",
-    "BITSCAN_TOTP_KEY_REF",
-    "BITSCAN_VAULT_TOKEN_FILE",
+    "BITSCAN_DATA_KEY_FILE",
     "BITSCAN_TLS_CERT_FILE",
     "BITSCAN_TLS_KEY_FILE",
     "BITSCAN_AUDIT_SINK",
@@ -263,7 +261,7 @@ def test_missing_variable_exits_before_binding(
     out = s.output()
     assert code == 2, out
     assert missing in out
-    assert sweep([CANARY_PW, CANARY_VAULT, migrated_db.dsn("bitscan_app")], out) == []
+    assert sweep([CANARY_PW, CANARY_KEY, migrated_db.dsn("bitscan_app")], out) == []
     probe = socket.socket()
     probe.bind(("127.0.0.1", port))  # the port is still free: nothing was bound
     probe.close()
@@ -336,7 +334,75 @@ def test_port_in_use_exits_non_zero_without_secrets(
     finally:
         holder.close()
     assert code != 0
-    assert sweep([CANARY_VAULT, migrated_db.dsn("bitscan_app")], s.output()) == []
+    assert sweep([CANARY_KEY, migrated_db.dsn("bitscan_app")], s.output()) == []
+
+
+# ------------------------------------------------------------ CHK-M12-012
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", "not a key\n", "AAAA\n", "!" * 44 + "\n"],
+    ids=["empty", "text", "short", "bad-chars"],
+)
+def test_invalid_data_key_file_exits_2_before_binding(
+    migrated_db: PgServer, tmp_path: Path, pki: Pki, content: str
+) -> None:
+    """TS §8.6 Data key: a file that is not exactly 32 base64 bytes stops
+    start-up (exit 2) naming the variable, binds nothing, echoes no content."""
+    leaf = pki.leaf(f"k-{secrets.token_hex(4)}")
+    port = free_port()
+    env = env_for(migrated_db, tmp_path, pki, leaf, "https://localhost:1/a", port)
+    (tmp_path / "creds" / "data_key").write_text(content)
+    s = start(env, tmp_path, port, pki, leaf)
+    code = s.proc.wait(30)
+    out = s.output()
+    assert code == 2, out
+    assert "BITSCAN_DATA_KEY_FILE" in out
+    if content.strip():
+        assert content.strip() not in out
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", port))  # nothing was bound
+    probe.close()
+
+
+def test_leftover_vault_variables_are_ignored_with_one_warning(
+    migrated_db: PgServer, tmp_path: Path, pki: Pki, sink: Any
+) -> None:
+    """TS §8.6 Data key / TASK-265: BITSCAN_VAULT_* left in manager.env do not
+    stop serve; one stderr line names them (names only, never values)."""
+    leaf = pki.leaf(f"lv-{secrets.token_hex(4)}")
+    port = free_port()
+    addr = "https://" + new_canary("vaultaddr")
+    ref = new_canary("keyref")
+    tok = "/run/credentials/" + new_canary("tokfile")
+    env = env_for(
+        migrated_db,
+        tmp_path,
+        pki,
+        leaf,
+        f"https://localhost:{sink.port}/a",
+        port,
+        BITSCAN_VAULT_ADDR=addr,
+        BITSCAN_TOTP_KEY_REF=ref,
+        BITSCAN_VAULT_TOKEN_FILE=tok,
+    )
+    s = start(env, tmp_path, port, pki, leaf)
+    try:
+        wait_ready(s)
+        assert https_get(s.port, s.ca, "/readyz")[0] == 200
+    finally:
+        s.stop()
+    out = s.output()
+    warnings = [ln for ln in out.splitlines() if "ignoring" in ln]
+    assert len(warnings) == 1, out
+    for name in (
+        "BITSCAN_VAULT_ADDR",
+        "BITSCAN_TOTP_KEY_REF",
+        "BITSCAN_VAULT_TOKEN_FILE",
+    ):
+        assert name in warnings[0]
+    assert sweep([addr, ref, tok, CANARY_KEY], out) == []
 
 
 # ------------------------------------------------------- CHK-M2-251, -252
@@ -600,9 +666,9 @@ def test_sigterm_exits_0_flushes_counts_and_keeps_the_queue(
 # ------------------------------------------------------- CHK-M2-258, -260
 
 
-def test_starts_with_unreadable_migrate_dsn_and_vault_down(running: Serve) -> None:
-    """The fixture sets BITSCAN_MIGRATE_DSN_FILE to a missing path and the vault
-    to a closed port; serve still starts and answers both health routes."""
+def test_starts_with_an_unreadable_migrate_dsn(running: Serve) -> None:
+    """The fixture sets BITSCAN_MIGRATE_DSN_FILE to a missing path; serve still
+    starts and answers both health routes."""
     assert https_get(running.port, running.ca, "/healthz")[0] == 200
     assert https_get(running.port, running.ca, "/readyz")[0] == 200
 
@@ -643,7 +709,7 @@ def test_no_secret_anywhere_in_the_serve_output(
     running.stop()
     out = running.output()
     secrets_ = [
-        CANARY_VAULT,
+        CANARY_KEY,
         migrated_db.dsn("bitscan_app"),
         migrated_db.dsn("bitscan_retention"),
         running.key.read_text(),

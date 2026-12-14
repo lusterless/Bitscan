@@ -48,7 +48,7 @@ def add_admin(c: Conn) -> int:
         uid = UserRepo(c).insert_user(
             f"adm-{secrets.token_hex(4)}", "$argon2id$x", "admin", NOW
         )
-        UserRepo(c).set_totp(uid, "vault:v1:x", 1)
+        UserRepo(c).set_totp(uid, "bitscan:v1:x", 1)
     return uid
 
 

@@ -1,5 +1,5 @@
 """Throwaway test PKI made at test time with the openssl CLI (no key is ever
-committed). Used by the sink, vault and serve tests (TP-M2-08, -10, -22).
+committed). Used by the sink and serve tests (TP-M2-08, -10, -22).
 """
 
 import os

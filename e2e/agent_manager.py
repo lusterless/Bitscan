@@ -1,6 +1,6 @@
 """G41 (tests/m4/test-plan.md CHK-M4-311, TP-M4-23): the installed .deb against the
 real M3 manager. A real `bitscan-manager serve` from this tree (PostgreSQL 16 through
-Testcontainers, HTTPS with a private CA, the fake vault and audit sink of
+Testcontainers, HTTPS with a private CA, a data key file and the fake audit sink of
 manager/tests), and one clean Ubuntu systemd container (m4b-sysd-u24 or -u22) that
 installs the package by preseed as an operator would.
 
@@ -45,9 +45,8 @@ from bitscan_manager.auth.totp import code_at, step_at
 from tests.certs import make_pki
 from tests.conftest import own_migrated_server
 from tests.fake_sink import https_sink, server_context
-from tests.fake_vault import fake_vault
 from tests.test_cli_users_pg import run as run_users
-from tests.test_serve_linux import CANARY_VAULT, env_for, free_port, https_get, start, wait_ready
+from tests.test_serve_linux import env_for, free_port, https_get, start, wait_ready
 
 V1 = "/api/v1"
 TOKEN_RE = re.compile(r"bs[ae]_[A-Za-z0-9_-]{43}")
@@ -348,17 +347,16 @@ def main() -> int:
     try:
         pki = make_pki(WORK / "pki")
         PKI_CA = pki.ca
-        sink_leaf, vault_leaf = pki.leaf("sink"), pki.leaf("vault")
+        sink_leaf = pki.leaf("sink")
         mgr_leaf = pki.leaf("mgr", sans="DNS:mgr.example,DNS:localhost,IP:127.0.0.1")
         (WORK / "pgcreds").mkdir()
         with (
             own_migrated_server(WORK / "pgcreds") as pg,
             https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-            fake_vault(server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT) as vault,
-        ):
+            ):
             port = free_port()
             env = env_for(pg, WORK, pki, mgr_leaf, f"https://localhost:{sink.port}/audit", port,
-                          BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{vault.port}", BITSCAN_LISTEN=f"0.0.0.0:{port}")
+                          BITSCAN_LISTEN=f"0.0.0.0:{port}")
             serve = start(env, WORK, port, pki, mgr_leaf)
             try:
                 wait_ready(serve)
