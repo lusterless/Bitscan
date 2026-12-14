@@ -43,10 +43,9 @@ from .certs import make_pki
 from .conftest import PgServer, own_migrated_server
 from .contract import loader
 from .fake_sink import https_sink, server_context
-from .fake_vault import fake_vault
 from .test_cli_users_pg import run as run_users
 from .test_inventory_ingest import oracle_sha256, os_info
-from .test_serve_linux import CANARY_VAULT, Serve, env_for, free_port, https_get
+from .test_serve_linux import Serve, env_for, free_port, https_get
 
 pytestmark = pytest.mark.pg
 
@@ -223,11 +222,8 @@ def migrated_db(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PgServer]:
 @pytest.fixture
 def stack(migrated_db: PgServer, tmp_path: Path) -> Iterator[dict[str, Any]]:
     pki = make_pki(tmp_path / "pki")
-    sink_leaf, vault_leaf = pki.leaf("sink"), pki.leaf("vault")
-    with (
-        https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-        fake_vault(server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT) as v,
-    ):
+    sink_leaf = pki.leaf("sink")
+    with https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink:
         started: list[Serve] = []
 
         def serve(folder: Path) -> Serve:
@@ -242,7 +238,6 @@ def stack(migrated_db: PgServer, tmp_path: Path) -> Iterator[dict[str, Any]]:
                 leaf,
                 f"https://localhost:{sink.port}/audit",
                 port,
-                BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{v.port}",
             )
             s = start_serve(env, run, folder, port, pki.ca, leaf.cert, leaf.key)
             started.append(s)

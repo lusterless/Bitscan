@@ -253,14 +253,21 @@ def test_it_waits_for_the_catalog_lock_then_runs(
             [sys.executable, "-c", launcher], env=base, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )  # fmt: skip
-        time.sleep(3)
-        assert proc.poll() is None  # waiting
-        with app(server) as c:
-            waiting = c.execute(
-                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
-                " AND NOT granted"
-            ).fetchone()
-        assert waiting is not None and waiting[0] >= 1
+        # poll, not a fixed sleep: under a loaded parallel run the child needs
+        # longer than 3 s to import and reach the lock
+        deadline = time.monotonic() + 60
+        waiting = 0
+        while time.monotonic() < deadline and waiting < 1:
+            assert proc.poll() is None  # still waiting
+            time.sleep(0.5)
+            with app(server) as c:
+                row = c.execute(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                    " AND NOT granted"
+                ).fetchone()
+            assert row is not None
+            waiting = int(row[0])
+        assert waiting >= 1
         holder.execute("SELECT pg_advisory_unlock(hashtext('catalog'))")
     out, err = proc.communicate(timeout=60)
     assert proc.returncode == 0, err

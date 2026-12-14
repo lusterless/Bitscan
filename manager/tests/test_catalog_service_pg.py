@@ -318,7 +318,7 @@ def test_serve_lifecycle_stops_the_catalog_first_and_starts_it_last(
             order.append(f"{self.name}.close")
 
     life = ServeLifecycle(
-        Part("db"), Part("shipper"), Part("flusher"), Part("cipher"),  # type: ignore[arg-type]
+        Part("db"), Part("shipper"), Part("flusher"),  # type: ignore[arg-type]
         (None, Path("c"), Path("k")),  # type: ignore[arg-type]
         Part("scheduler"), Part("catalog"),  # type: ignore[arg-type]
     )  # fmt: skip
@@ -332,7 +332,7 @@ def test_serve_lifecycle_stops_the_catalog_first_and_starts_it_last(
     assert order == [
         "db.open", "shipper.start", "flusher.start", "scheduler.start", "catalog.start",
         "catalog.stop", "scheduler.stop", "flusher.stop", "shipper.stop",
-        "cipher.close", "db.close",
+        "db.close",
     ]  # fmt: skip
 
 

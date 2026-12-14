@@ -2,7 +2,7 @@
 
 Checks CHK-M1-010 to CHK-M1-019 and CHK-M1-025 of tests/m1/test-plan.md, written
 from REQ-019 and the interface in work/plans/TASK-012.md. Every DSN file holds a
-canary password and the vault-token file a canary token; every case sweeps
+canary password and the data key file a canary key; every case sweeps
 repr/str, the exception chain, captured output and log records for them.
 """
 
@@ -27,12 +27,12 @@ from bitscan_manager.config import (
     load_serve_config,
 )
 
+from .data_key_support import new_key_b64
+
 SERVE_VARS = (
     "BITSCAN_DB_DSN_FILE",
     "BITSCAN_RETENTION_DSN_FILE",
-    "BITSCAN_VAULT_ADDR",
-    "BITSCAN_TOTP_KEY_REF",
-    "BITSCAN_VAULT_TOKEN_FILE",
+    "BITSCAN_DATA_KEY_FILE",
     "BITSCAN_TLS_CERT_FILE",
     "BITSCAN_TLS_KEY_FILE",
     "BITSCAN_AUDIT_SINK",
@@ -40,14 +40,14 @@ SERVE_VARS = (
 SECRET_FILE_VARS = (
     "BITSCAN_DB_DSN_FILE",
     "BITSCAN_RETENTION_DSN_FILE",
-    "BITSCAN_VAULT_TOKEN_FILE",
+    "BITSCAN_DATA_KEY_FILE",
 )
 DSN_VARS = ("BITSCAN_DB_DSN_FILE", "BITSCAN_RETENTION_DSN_FILE")
 MIGRATE = "BITSCAN_MIGRATE_DSN_FILE"
 LOOKALIKES = {
     "BITSCAN_DB_DSN_FILE": "BITSCAN_DB_DSN",
     "BITSCAN_RETENTION_DSN_FILE": "BITSCAN_RETENTION_DSN",
-    "BITSCAN_VAULT_TOKEN_FILE": "BITSCAN_VAULT_TOKEN",
+    "BITSCAN_DATA_KEY_FILE": "BITSCAN_DATA_KEY",
     MIGRATE: "BITSCAN_MIGRATE_DSN",
 }
 HOST = "db-zq7.internal.example"
@@ -77,7 +77,7 @@ class Setup:
     dir: Path
     canaries: tuple[str, ...]
     dsns: dict[str, str]
-    token: str
+    token: str  # the base64 data key (the canary of the key file)
 
 
 def dsn(role: str, password: str, sslmode: str | None = "require") -> str:
@@ -91,7 +91,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Setup:
         if name.startswith(("BITSCAN_", "PG")):
             monkeypatch.delenv(name)
     pw = {k: f"CANARY-{k[8:12]}-{secrets.token_hex(8)}" for k in (*DSN_VARS, MIGRATE)}
-    token = f"CANARY-VT-{secrets.token_hex(8)}"
+    token = new_key_b64()
     dsns = {
         "BITSCAN_DB_DSN_FILE": dsn("bitscan_app", pw["BITSCAN_DB_DSN_FILE"]),
         "BITSCAN_RETENTION_DSN_FILE": dsn(
@@ -108,14 +108,12 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Setup:
     for var, name in files.items():
         (tmp_path / name).write_text(dsns[var] + "\n", encoding="utf-8")
         env[var] = str(tmp_path / name)
-    (tmp_path / "vault_token").write_text(token + "\n", encoding="utf-8")
+    (tmp_path / "data_key").write_text(token + "\n", encoding="utf-8")
     (tmp_path / "tls_cert").write_text("cert\n", encoding="utf-8")
     (tmp_path / "tls_key").write_text("key\n", encoding="utf-8")
     env.update(
         {
-            "BITSCAN_VAULT_ADDR": "https://vault.example:8200",
-            "BITSCAN_TOTP_KEY_REF": "transit/keys/totp",
-            "BITSCAN_VAULT_TOKEN_FILE": str(tmp_path / "vault_token"),
+            "BITSCAN_DATA_KEY_FILE": str(tmp_path / "data_key"),
             "BITSCAN_TLS_CERT_FILE": str(tmp_path / "tls_cert"),
             "BITSCAN_TLS_KEY_FILE": str(tmp_path / "tls_key"),
             "BITSCAN_AUDIT_SINK": "syslog://audit.example:6514",
@@ -180,13 +178,13 @@ def test_serve_profile_loads_and_reads_secrets_from_files(
 ) -> None:
     cfg = load_serve_config(serve_env(setup))
     assert isinstance(cfg, ServeConfig)
-    for f in ("db_dsn", "retention_dsn", "vault_token"):
+    for f in ("db_dsn", "retention_dsn", "data_key"):
         assert isinstance(getattr(cfg, f), SecretStr)
     assert cfg.db_dsn.get_secret_value() == setup.dsns["BITSCAN_DB_DSN_FILE"]
     assert (
         cfg.retention_dsn.get_secret_value() == setup.dsns["BITSCAN_RETENTION_DSN_FILE"]
     )
-    assert cfg.vault_token.get_secret_value() == setup.token
+    assert cfg.data_key.get_secret_value().strip() == setup.token
     default_listen = ("0.0.0.0", 8443)  # noqa: S104  # TS §8.6 default, asserted only
     assert (cfg.listen_host, cfg.listen_port) == default_listen
     assert Path(cfg.bits_dir) == Path("/var/lib/bitscan/bits")
@@ -469,9 +467,6 @@ def _no_network(*args: object, **kwargs: object) -> NoReturn:
 @pytest.mark.parametrize(
     ("var", "value"),
     [
-        ("BITSCAN_VAULT_ADDR", "not a url"),
-        ("BITSCAN_VAULT_ADDR", "vault:k"),
-        ("BITSCAN_TOTP_KEY_REF", "  odd ref with spaces "),
         ("BITSCAN_AUDIT_SINK", "syslog://x"),
         ("BITSCAN_AUDIT_SINK", "https://sink.example/ingest?x=1"),
     ],
@@ -487,8 +482,6 @@ def test_opaque_values_are_kept_and_nothing_connects(
     monkeypatch.setattr(psycopg, "connect", _no_network)
     cfg = load_serve_config(serve_env(setup) | {var: value})
     attr = {
-        "BITSCAN_VAULT_ADDR": "vault_addr",
-        "BITSCAN_TOTP_KEY_REF": "totp_key_ref",
         "BITSCAN_AUDIT_SINK": "audit_sink",
     }[var]
     assert getattr(cfg, attr) in (value, value.strip())

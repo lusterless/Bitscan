@@ -31,7 +31,7 @@ Production installs follow the runbooks in `deploy/runbooks/`:
 | Runbook | Covers |
 | --- | --- |
 | [`manager-install.md`](deploy/runbooks/manager-install.md) | A new manager host: PostgreSQL with TLS-only roles, the `bitscan-manager` user and folders, configuration and secrets, the Python package, the four systemd units, the schema and the first admin |
-| [`manager-operations.md`](deploy/runbooks/manager-operations.md) | Upgrades, replacing the TLS certificate and the OpenBao token, backups and the monthly restore test, and removal |
+| [`manager-operations.md`](deploy/runbooks/manager-operations.md) | Upgrades, replacing the TLS certificate, backing up and protecting the data key, backups and the monthly restore test, and removal |
 | [`agent-install.md`](deploy/runbooks/agent-install.md) | Installing, checking, upgrading, re-enrolling and removing the agent on each host |
 | [`manager-by-ip.md`](deploy/runbooks/manager-by-ip.md) | Moving agents from the manager's host name to its IP addresses, including an internal and a public address |
 
@@ -87,9 +87,7 @@ Start-up configuration comes from environment variables. Secrets are read only f
 | `BITSCAN_MIGRATE_DSN_FILE` | `db migrate`, `db maintain` | yes | File holding the `bitscan_migrate` DSN |
 | `BITSCAN_DB_DSN_FILE` | server | yes | File holding the `bitscan_app` DSN |
 | `BITSCAN_RETENTION_DSN_FILE` | server | yes | File holding the `bitscan_retention` DSN |
-| `BITSCAN_VAULT_ADDR` | server | yes | OpenBao address (Vault Transit API), `https://host[:port]`, no credentials, query or fragment |
-| `BITSCAN_TOTP_KEY_REF` | server | yes | Name of the Transit key that encrypts TOTP seeds (letters, digits, `_`, `-`, `.`; at most 128) |
-| `BITSCAN_VAULT_TOKEN_FILE` | server | yes | File holding the manager's OpenBao token |
+| `BITSCAN_DATA_KEY_FILE` | server | yes | File holding the manager's data key: 32 random bytes, base64, on the first line. It encrypts TOTP seeds and uploaded kubeconfigs |
 | `BITSCAN_TLS_CERT_FILE`, `BITSCAN_TLS_KEY_FILE` | server | yes | Server certificate (chain) and private key, PEM |
 | `BITSCAN_AUDIT_SINK` | server | yes | `https://host[:port]/path` or `syslog+tls://host[:port]` (default port 6514); no credentials |
 | `BITSCAN_LISTEN` | server | no | `host:port` or `[v6-address]:port`, port 1–65535; default `0.0.0.0:8443` |
@@ -189,7 +187,7 @@ The tests run the installed `bitscan-manager` command, so the editable install i
 - **Certificate reload:** `SIGHUP` (`kill -HUP <pid>`, which is what `systemctl reload bitscan-manager` sends) makes the running process load the certificate and key files it was started with again, for new connections, on the same process and socket. If the new pair cannot be loaded, the old one stays in use and an error is logged. To replace the certificate of an installed manager, follow [`manager-operations.md`](deploy/runbooks/manager-operations.md) section 2.
 - **Stopping:** `SIGTERM` stops the scheduler and then the server, writes the pending failed token-check counts to the audit log, and leaves queued audit entries on disk. It exits 0.
 - **Logs:** one JSON object per line on stderr, each with `request_id`, `agent_id` and `job_id`. Access records hold the method, the path without its query string, the status and the duration. Tokens, passwords, headers, bodies and any part of a DSN (host, port, user, database) are never logged; database driver warnings keep only their fixed text.
-- **Start-up errors:** a missing or invalid variable, an unusable certificate or key, a plain `BITSCAN_AUDIT_SINK` (`http://`, `tcp://`, `udp://` or `syslog://`) and an unsafe queue folder each print one `serve: …` line naming the variable or folder, and exit 2. An unreachable database or OpenBao does not stop start-up: `/readyz` reports the database, and sign-in of users with TOTP answers 503 until OpenBao is back.
+- **Start-up errors:** a missing or invalid variable (including a `BITSCAN_DATA_KEY_FILE` that is missing or doesn't hold exactly 32 base64-encoded bytes), an unusable certificate or key, a plain `BITSCAN_AUDIT_SINK` (`http://`, `tcp://`, `udp://` or `syslog://`) and an unsafe queue folder each print one `serve: …` line naming the variable or folder, and exit 2. An unreachable database does not stop start-up: `/readyz` reports it.
 
 **Health routes** (no token, outside `/api/v1`):
 
@@ -202,7 +200,7 @@ The tests run the installed `bitscan-manager` command, so the editable install i
 - With `syslog+tls://` (RFC 5424 messages, RFC 5425 framing), a frame is counted as delivered when it is written, because syslog has no acknowledgement. Watch the receiver for gaps in `audit_id`.
 - The sink certificate is checked against the system CA store. While the sink is unreachable, entries queue in `/var/lib/bitscan/audit-queue/` and an `audit_sink_unreachable` alert is written. After 15 minutes of outage, sensitive actions are refused until the queue has drained.
 
-**OpenBao** (Vault Transit API): the manager calls `POST /v1/transit/encrypt/<key>` and `/decrypt/<key>` with the token from `BITSCAN_VAULT_TOKEN_FILE`, checking the server certificate against the system CA store; proxy settings in the environment are ignored. It reads the token once at start-up and never renews it, so use the periodic token of [`manager-install.md`](deploy/runbooks/manager-install.md) section 1.2, whose policy allows only those two paths for the TOTP key and renewing itself, and set up the renewal timer of section 5 there. To replace the token, follow [`manager-operations.md`](deploy/runbooks/manager-operations.md) section 3.
+**Data key** (`BITSCAN_DATA_KEY_FILE`): the manager encrypts TOTP seeds and uploaded kubeconfigs itself with AES-256-GCM, using this key; no external service is involved. Create it once ([`manager-install.md`](deploy/runbooks/manager-install.md) section 5) and back it up apart from the database backups ([`manager-operations.md`](deploy/runbooks/manager-operations.md) section 3). If a stored value can't be decrypted (a different key, or a value stored before the switch from OpenBao), the request answers 503 and changes nothing. If the key is lost, every user's TOTP is reset and every kubeconfig uploaded again. There is no key rotation in v1. A manager upgraded from a release that used OpenBao follows the one-time steps in [`manager-operations.md`](deploy/runbooks/manager-operations.md) section 1.
 
 `bitscan-manager --help` lists the commands that work: `serve`, `users …`, `bits rebuild`, `db migrate` and `db maintain`. Every other command prints a usage line and `unknown or not yet implemented command`, and exits 2, without reading configuration or touching the database.
 
@@ -726,7 +724,7 @@ The retention job deletes old data so the database does not grow without limit. 
 
 The workflow `.github/workflows/e2e.yml` runs every night at 01:40 UTC and can also be started by hand. A push runs it only when its head commit message contains `[e2e]`. It builds the agent `.deb` and the manager wheel from the commit, then runs the whole chain on three machines:
 
-- the manager host, installed by [`manager-install.md`](deploy/runbooks/manager-install.md), with test stand-ins for OpenBao and the audit sink;
+- the manager host, installed by [`manager-install.md`](deploy/runbooks/manager-install.md), with a test stand-in for the audit sink;
 - two QEMU/KVM guests from the official Ubuntu 22.04 and 24.04 cloud images, each installing the agent by [`agent-install.md`](deploy/runbooks/agent-install.md).
 
 **The chain:** enrol, then approve the enrolment (admin TOTP session), heartbeat and inventory. Then it imports the example policy of [`bit_Schema_Reference.md`](docs/spec/bit_Schema_Reference.md) section 1.1, scans both hosts and reads the results.

@@ -3,17 +3,23 @@ decision 2026-11-23).
 
 Expected values come from the spec: listing is admin; upload, replace and
 delete need an admin TOTP session and refuse API tokens; the content is
-encrypted with the vault and never returned or audit-logged; only inline
+encrypted with the manager's data key (TS §8.6; AES-256-GCM, `bitscan:v1:`) and
+never returned or audit-logged; only inline
 credentials are accepted; every change alerts (kubeconfig_changed).
 """
 
+import base64
 import secrets
 from typing import Any
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from bitscan_manager.runtime import Runtime
 
 from . import test_users_api_pg as users_api
+from .data_key_support import TEST_KEY_BYTES
 from .test_users_api_pg import Env
 
 pytestmark = pytest.mark.pg
@@ -97,8 +103,14 @@ def test_upload_encrypts_and_never_returns_the_content(env: Env) -> None:
     )
     assert body["created_by"] == uid and body["deleted_at"] is None
     row = stored(env, body["kubeconfig_id"])
-    assert row["content_enc"].startswith("enc:")
+    assert row["content_enc"].startswith("bitscan:v1:")
     assert CANARY not in row["content_enc"]
+    # the stored value is the spec's construction: AES-256-GCM, AAD bitscan-manager:v1
+    sealed = base64.urlsafe_b64decode(row["content_enc"][len("bitscan:v1:") :])
+    plain = AESGCM(TEST_KEY_BYTES).decrypt(
+        sealed[:12], sealed[12:], b"bitscan-manager:v1"
+    )
+    assert yaml.safe_load(plain)["users"][0]["user"]["token"] == CANARY
     for path in (ROUTE, f"{ROUTE}/{body['kubeconfig_id']}"):
         got = env.call("GET", tok, path)
         assert got.status_code == 200 and CANARY not in got.text
@@ -230,3 +242,57 @@ def test_replace_and_delete(env: Env) -> None:
     for action in ("kubeconfig.create", "kubeconfig.replace", "kubeconfig.delete"):
         assert action in actions
     assert CANARY not in actions
+
+
+def cipher_of(e: Env) -> Any:
+    runtime: Runtime = e.client.app.state.runtime  # type: ignore[attr-defined]
+    return runtime.totp_cipher
+
+
+def kubeconfig_count(e: Env) -> int:
+    with e.conn() as c:
+        row = c.execute("SELECT count(*) FROM kubeconfig").fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def audit_count(e: Env) -> int:
+    with e.conn() as c:
+        row = c.execute("SELECT count(*) FROM audit_log").fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_upload_with_a_failing_cipher_is_503_and_stores_nothing(env: Env) -> None:
+    """TS §8.6 Data key: fails closed with 503 and changes nothing."""
+    _, tok = env.admin()
+    cipher = cipher_of(env)
+    rows, audits = kubeconfig_count(env), audit_count(env)
+    cipher.down = True
+    try:
+        r = upload(env, tok)
+    finally:
+        cipher.down = False
+    assert r.status_code == 503, r.text
+    assert CANARY not in r.text and "bitscan:v1" not in r.text
+    assert kubeconfig_count(env) == rows
+    assert audit_count(env) == audits
+    assert upload(env, tok).status_code == 201  # and it recovers
+
+
+def test_replace_with_a_failing_cipher_is_503_and_keeps_the_old_content(
+    env: Env,
+) -> None:
+    _, tok = env.admin()
+    kid = upload(env, tok).json()["kubeconfig_id"]
+    before = stored(env, kid)
+    audits = audit_count(env)
+    cipher = cipher_of(env)
+    cipher.down = True
+    try:
+        r = env.call("PUT", tok, f"{ROUTE}/{kid}", json={"content": text(config())})
+    finally:
+        cipher.down = False
+    assert r.status_code == 503, r.text
+    assert stored(env, kid) == before
+    assert audit_count(env) == audits

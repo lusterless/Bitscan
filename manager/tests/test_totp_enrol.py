@@ -27,12 +27,12 @@ from bitscan_manager.app import create_app
 from bitscan_manager.auth import totp
 from bitscan_manager.auth.passwords import hash_password
 from bitscan_manager.auth.tokens import TokenKind, new_token, token_hash
-from bitscan_manager.auth.vault import VaultUnavailable
 from bitscan_manager.db.pool import AppDatabase
 from bitscan_manager.runtime import Runtime
 
 from .canary import sweep
 from .conftest import PgServer
+from .data_key_support import SwitchableCipher
 
 pytestmark = pytest.mark.pg
 
@@ -59,27 +59,9 @@ class Gate:
         return None
 
 
-class Cipher:
-    """'enc:' + XOR-masked hex, so the ciphertext never shows the seed."""
-
-    MASK = bytes(range(101, 141))
-
-    def __init__(self) -> None:
-        self.down = False
-        self.encrypted: list[bytes] = []
-
-    def encrypt(self, seed: bytes) -> str:
-        if self.down:
-            raise VaultUnavailable("vault unreachable: ConnectError")
-        self.encrypted.append(seed)
-        mask = self.MASK
-        return "enc:" + bytes(b ^ mask[i % len(mask)] for i, b in enumerate(seed)).hex()
-
-    def decrypt(self, ciphertext: str) -> bytes:
-        if self.down:
-            raise VaultUnavailable("vault unreachable: ConnectError")
-        raw = bytes.fromhex(ciphertext.removeprefix("enc:"))
-        return bytes(b ^ self.MASK[i % len(self.MASK)] for i, b in enumerate(raw))
+class Cipher(SwitchableCipher):
+    """The real data key cipher (fixed test key); `down` makes both calls raise
+    CipherUnavailable, `encrypted` lists every plaintext it was given."""
 
 
 @dataclass
@@ -418,7 +400,7 @@ def test_one_alert_per_enrolment_and_per_replacement(env: Env) -> None:
     assert all(d["alert"] is True for _, d in entries)
 
 
-def test_stored_secret_is_only_vault_ciphertext(env: Env) -> None:
+def test_stored_secret_is_only_data_key_ciphertext(env: Env) -> None:
     _, uid = env.user("admin")
     sess = env.session(uid)
     start = env.enrol(sess, {})
@@ -426,8 +408,8 @@ def test_stored_secret_is_only_vault_ciphertext(env: Env) -> None:
     assert env.stored(uid) == (None, None)
     env.enrol(sess, {"totp_code": code(seed, env.clock.at)})
     enc, step = env.stored(uid)
-    assert enc is not None and enc.startswith("enc:")
-    assert env.cipher.encrypted == [seed]  # the vault got exactly this seed
+    assert enc is not None and enc.startswith("bitscan:v1:")
+    assert env.cipher.encrypted == [seed]  # the cipher got exactly this seed
     forms = [
         seed.hex(),
         seed.hex().upper(),
@@ -523,7 +505,7 @@ def test_logout_drops_the_pending_seed(env: Env) -> None:
 # ------------------------------------------------------------ CHK-M2-198
 
 
-def test_vault_down_during_confirm_is_503_and_stores_nothing(env: Env) -> None:
+def test_cipher_failure_during_confirm_is_503_and_stores_nothing(env: Env) -> None:
     _, uid = env.user("admin")
     sess = env.session(uid)
     seed = seed_of(env.enrol(sess, {}).json())
@@ -537,7 +519,7 @@ def test_vault_down_during_confirm_is_503_and_stores_nothing(env: Env) -> None:
     assert done.status_code == 200  # the pending seed was kept for a retry
 
 
-def test_vault_down_during_a_replacement_start_is_503(env: Env) -> None:
+def test_cipher_failure_during_a_replacement_start_is_503(env: Env) -> None:
     seed = totp.new_seed()
     _, uid = env.user("admin", seed=seed)
     sess = env.session(uid, verified=True)

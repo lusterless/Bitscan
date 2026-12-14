@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import logging
+import secrets
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,9 @@ import pytest
 
 from . import scan_pg_fixtures as f
 from .agent_sim import SCANS, ApiEnv, SimAgent, api_env, batch, item
+from .canary import sweep
 from .conftest import PgServer, own_migrated_server
+from .data_key_support import OTHER_KEY_B64, TEST_KEY_B64, make_cipher
 from .test_clustermax_scans_api_pg import admin_totp, cmax_policy, scanner
 from .test_totp_enrol import Cipher
 
@@ -48,7 +52,7 @@ def kubeconfig_row(env: ApiEnv) -> int:
             "INSERT INTO kubeconfig (name, cluster_name, server, content_enc,"
             " created_by) VALUES (%s, 'c', 'https://k:6443', %s, 1)"
             " RETURNING kubeconfig_id",
-            (f"kc-{env.fresh_ip()}", Cipher().encrypt(KUBECONFIG.encode())),
+            (f"kc-{secrets.token_hex(5)}", Cipher().encrypt(KUBECONFIG.encode())),
         ).fetchone()
     assert row is not None
     return int(row[0])
@@ -161,6 +165,105 @@ def test_kubeconfig_is_fetched_once_and_never_logged(
     text = repr(rows)
     assert "kubeconfig.fetch" in text and "kubeconfig.refetch" in text
     assert "CANARY-kc" not in text
+
+
+def checksum(env: ApiEnv, sql: str, *params: object) -> Any:
+    with env.conn() as c:
+        row = c.execute(sql, params).fetchone()
+    assert row is not None
+    return row[0]
+
+
+UNDECRYPTABLE = [
+    ("wrong-key", None, "ciphertext does not match the data key"),
+    ("pre-switch", "vault:v1:AAAA", "stored with OpenBao before the switch"),
+    ("malformed", "bitscan:v1:AAAA", "malformed ciphertext"),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "stored", "cause"), UNDECRYPTABLE, ids=[u[0] for u in UNDECRYPTABLE]
+)
+def test_kubeconfig_that_cannot_be_decrypted_is_503_and_uses_up_the_fetch(
+    env: ApiEnv,
+    cat: f.Catalog,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+    stored: str | None,
+    cause: str,
+) -> None:
+    """TS §8.6 Data key (lead ruling 2026-12-14, by design): a stored kubeconfig
+    that cannot be decrypted (wrong key, damaged, or from before the switch)
+    answers 503, still uses up the job's one fetch (the kubeconfig_fetch row and
+    the kubeconfig.fetch audit entry are written), and a retry answers 409; the
+    scan has to be queued again after the kubeconfig is replaced. Nothing else
+    changes, and no content, ciphertext or kubeconfig name reaches the answer,
+    the logs or the audit detail."""
+    caplog.set_level(logging.DEBUG)
+    a = scanner(env)
+    kid = kubeconfig_row(env)
+    kubeconfig_row(env)  # a second kubeconfig that must stay as it is
+    job = queued_job(env, cat, a, {"kubeconfig_id": kid})
+    value = stored or make_cipher(OTHER_KEY_B64).encrypt(KUBECONFIG.encode())
+    with env.conn() as c:
+        c.execute(
+            "UPDATE kubeconfig SET content_enc = %s WHERE kubeconfig_id = %s",
+            (value, kid),
+        )
+        name = c.execute(
+            "SELECT name FROM kubeconfig WHERE kubeconfig_id = %s", (kid,)
+        ).fetchone()
+    assert name is not None
+    others = (
+        "SELECT md5(string_agg(t::text, '|' ORDER BY kubeconfig_id))"
+        " FROM kubeconfig t WHERE kubeconfig_id <> %s"
+    )
+    users = "SELECT md5(string_agg(t::text, '|' ORDER BY user_id)) FROM app_user t"
+    state = "SELECT state::text FROM scan_job WHERE job_id = %s"
+    fetches = "SELECT count(*) FROM kubeconfig_fetch"
+    audits = "SELECT count(*) FROM audit_log WHERE action = 'kubeconfig.fetch'"
+    probes = (
+        ("others", others, (kid,)),
+        ("users", users, ()),
+        ("state", state, (job["job_id"],)),
+    )
+    snap = {k: checksum(env, q, *p) for k, q, p in probes}
+    n_fetch, n_audit = checksum(env, fetches), checksum(env, audits)
+
+    r = fetch(a, job["job_id"])
+
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"] == "The data key is unavailable."
+    # the fetch is used up and audited, exactly once
+    assert checksum(env, fetches) == n_fetch + 1
+    assert checksum(env, audits) == n_audit + 1
+    # nothing else changed
+    assert {k: checksum(env, q, *p) for k, q, p in probes} == snap
+    # the cause is logged once, as a line, and no secret is anywhere
+    warned = [
+        r_.getMessage()
+        for r_ in caplog.records
+        if "data key unavailable" in r_.getMessage()
+    ]
+    assert len(warned) == 1 and warned[0].startswith(f"data key unavailable: {cause}")
+    with env.conn() as c:
+        audit_rows = c.execute("SELECT action, detail::text FROM audit_log").fetchall()
+    body = value.rpartition(":")[2]
+    secrets_ = [KUBECONFIG, "CANARY-kc", value, TEST_KEY_B64]
+    if len(body) > 20:  # a short test body such as AAAA could match by chance
+        secrets_.append(body)
+    assert sweep(secrets_, r, caplog.text, repr(audit_rows)) == []
+    assert (
+        sweep([name[0]], r, caplog.text) == []
+    )  # the name is only in the audit detail
+    # a retry is refused; replacing the kubeconfig does not give the job a new fetch
+    assert fetch(a, job["job_id"]).status_code == 409
+    with env.conn() as c:
+        c.execute(
+            "UPDATE kubeconfig SET content_enc = %s WHERE kubeconfig_id = %s",
+            (make_cipher().encrypt(KUBECONFIG.encode()), kid),
+        )
+    assert fetch(a, job["job_id"]).status_code == 409
 
 
 def test_kubeconfig_is_refused_to_another_agent_and_without_one(

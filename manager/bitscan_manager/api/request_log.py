@@ -75,7 +75,7 @@ def configure_logging(stream: IO[str] | None = None, level: int = logging.INFO) 
     handler.setFormatter(JsonFormatter())
     root.addHandler(handler)
     root.setLevel(level)
-    # httpx logs every request URL at INFO (vault and sink calls in the
+    # httpx logs every request URL at INFO (sink calls in the
     # manager, query strings in test clients); keep only its warnings.
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(max(level, logging.WARNING))

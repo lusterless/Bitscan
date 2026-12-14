@@ -3,21 +3,20 @@
 # deploy/runbooks/manager-install.md (TS §8.6, §8.7). Run the modes in order:
 #
 #   1. ca       (admin workstation)  lab CA and server certificates      runbook 1.1
-#   2. openbao  (admin workstation)  Transit key, policy, role, token     runbook 1.2, 5
-#   3. sink     (sink host, root)    rsyslog receiver over TLS            runbook 1.3
-#   4. manager  (manager host, root) checks the sink, then OpenBao, then installs
-#                                    PostgreSQL, secrets, software, units runbook 1.2-11
-#   5. agent    (each agent host, root) checks the manager over TLS, then
+#   2. sink     (sink host, root)    rsyslog receiver over TLS            runbook 1.2
+#   3. manager  (manager host, root) checks the sink, then installs
+#                                    PostgreSQL, secrets, software, units runbook 2-11
+#   4. agent    (each agent host, root) checks the manager over TLS, then
 #                                    installs and enrols the agent        agent-install.md
 #
-# OpenBao and the audit sink are reached over TLS only; a private CA that signed
-# them is added to the manager host's system CA store, which is what the manager
-# verifies against. The manager itself serves HTTPS only (TS §8.7).
+# The audit sink is reached over TLS only; a private CA that signed it is added
+# to the manager host's system CA store, which is what the manager verifies
+# against. The manager itself serves HTTPS only (TS §8.7).
 #
 # No password, token or DSN is ever put on a command line or in the
 # environment: database passwords are generated here and written straight into
 # the 0600 DSN files, PostgreSQL receives only their SCRAM verifiers, and the
-# OpenBao token reaches curl on standard input.
+# data key is generated straight into its 0600 file.
 #
 # Usage: bitscan-setup.sh <mode> [options]; bitscan-setup.sh <mode> --help
 
@@ -78,7 +77,7 @@ mode_ca() {
 Usage: $PROG ca [--dir DIR] NAME...
 Creates DIR/manager-ca.pem and manager-ca.key (once), then a key and a
 certificate (NAME.key, NAME.crt) for each DNS name, for example:
-    $PROG ca --dir lab mgr.example sink.example openbao.example
+    $PROG ca --dir lab mgr.example sink.example
 Keep manager-ca.key off every Bitscan host.
 EOF
                 return ;;
@@ -112,68 +111,7 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# 2. openbao: Transit key, policy, token role and the manager's token
-# ---------------------------------------------------------------------------
-mode_openbao() {
-    local key="bitscan-totp" token_out=""
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --key) key="$2"; shift 2 ;;
-            --token-out) token_out="$2"; shift 2 ;;
-            -h|--help)
-                cat <<EOF
-Usage: $PROG openbao [--key bitscan-totp] [--token-out FILE]
-Run on the admin workstation, signed in with 'bao login -no-print' and
-BAO_ADDR set to the https:// OpenBao address (BAO_CACERT for a private CA).
-Enables Transit, creates the key, the bitscan-manager policy and token role.
-With --token-out, also creates the manager's periodic token into FILE (0600).
-Copy FILE to the manager host for '$PROG manager --vault-token-file', then delete it.
-EOF
-                return ;;
-            *) die "openbao: unknown option $1" ;;
-        esac
-    done
-    need_cmd bao
-    case "${BAO_ADDR:-}" in
-        https://*) ;;
-        *) die "openbao: set BAO_ADDR to the https:// address of OpenBao" ;;
-    esac
-    bao token lookup >/dev/null 2>&1 || die "openbao: not signed in; run 'bao login -no-print' first"
-
-    step "Transit engine and key $key"
-    if bao secrets list -format=json | grep -q '"transit/"'; then
-        info "transit/ already enabled"
-    else
-        bao secrets enable transit
-    fi
-    if bao read "transit/keys/$key" >/dev/null 2>&1; then
-        info "key $key already exists"
-    else
-        bao write -f "transit/keys/$key" >/dev/null
-    fi
-
-    step "Policy and token role bitscan-manager"
-    bao policy write bitscan-manager - <<EOF
-path "transit/encrypt/$key" { capabilities = ["update"] }
-path "transit/decrypt/$key" { capabilities = ["update"] }
-path "auth/token/renew-self" { capabilities = ["update"] }
-EOF
-    bao write auth/token/roles/bitscan-manager allowed_policies=bitscan-manager \
-        orphan=true token_no_default_policy=true token_period=168h >/dev/null
-
-    if [ -n "$token_out" ]; then
-        if [ -s "$token_out" ]; then die "openbao: $token_out already holds something; not overwriting"; fi
-        step "Manager token into $token_out"
-        bao token create -role=bitscan-manager -policy=bitscan-manager -no-default-policy \
-            -display-name=bitscan-manager -field=token >"$token_out"
-        chmod 0600 "$token_out"
-        info "copy $token_out to the manager host, then delete it here"
-    fi
-    info "back up OpenBao: without key $key no stored TOTP seed can be decrypted"
-}
-
-# ---------------------------------------------------------------------------
-# 3. sink: rsyslog TLS receiver (runbook 1.3)
+# 2. sink: rsyslog TLS receiver (runbook 1.2)
 # ---------------------------------------------------------------------------
 mode_sink() {
     local cert="" key="" ca="" allow="" port=6514
@@ -247,7 +185,7 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# 4. manager: everything on the manager host (runbook 1.2-11)
+# 3. manager: everything on the manager host (runbook 2-11)
 # ---------------------------------------------------------------------------
 SECRETS=/etc/bitscan/secrets
 ENV_FILE=/etc/bitscan/manager.env
@@ -286,39 +224,24 @@ PY
     info "$role: new password set, written to $file"
 }
 
-# Vault token header for curl on standard input
-vault_hdr() { sed -n '1s/^/X-Vault-Token: /p' "$SECRETS/vault.token"; }
-
-check_vault_token() {
-    local addr="${1%/}" key="$2" ct pt renew p code bad=0
-    ct="$(vault_hdr | curl -sS --fail --proto =https -H @- --data '{"plaintext": "Yml0c2Nhbg=="}' \
-        "$addr/v1/transit/encrypt/$key" |
-        python3.12 -I -c 'import json, sys; print(json.load(sys.stdin)["data"]["ciphertext"])')" ||
-        die "OpenBao: the manager's token cannot encrypt with $key"
-    pt="$(vault_hdr | curl -sS --fail --proto =https -H @- --data "{\"ciphertext\": \"$ct\"}" \
-        "$addr/v1/transit/decrypt/$key" |
-        python3.12 -I -c 'import json, sys; print(json.load(sys.stdin)["data"]["plaintext"])')" ||
-        die "OpenBao: the manager's token cannot decrypt with $key"
-    [ "$pt" = "Yml0c2Nhbg==" ] || die "OpenBao: decrypt returned a different value"
-    renew="$(vault_hdr | curl -sS --fail --proto =https -H @- --data '{}' "$addr/v1/auth/token/renew-self" |
-        python3.12 -I -c 'import json, sys; a = json.load(sys.stdin)["auth"]; print(a["lease_duration"], a["renewable"], a["policies"])')" ||
-        die "OpenBao: the manager's token cannot renew itself"
-    [ "$renew" = "604800 True ['bitscan-manager']" ] ||
-        die "OpenBao: renewal gave '$renew', expected 604800 True ['bitscan-manager'] (token from the bitscan-manager role?)"
-    for p in transit/encrypt/another-key transit/keys/$key/rotate auth/token/create; do
-        code="$(vault_hdr | curl -sS -o /dev/null -w '%{http_code}' --proto =https -H @- --data '{}' "$addr/v1/$p")"
-        [ "$code" = 403 ] || { info "POST $p answered $code, expected 403"; bad=1; }
-    done
-    for p in sys/mounts auth/token/lookup-self; do
-        code="$(vault_hdr | curl -sS -o /dev/null -w '%{http_code}' --proto =https -H @- "$addr/v1/$p")"
-        [ "$code" = 403 ] || { info "GET $p answered $code, expected 403"; bad=1; }
-    done
-    [ "$bad" -eq 0 ] || die "OpenBao: the manager's token can do more than encrypt, decrypt and renew"
-    info "OpenBao token: encrypt, decrypt and renew work (7 days, renewable); everything else 403"
+# The manager's data key: 32 random bytes, base64, one line (TS §8.6). An
+# existing key is never replaced: that would orphan every stored TOTP seed and
+# kubeconfig.
+make_data_key() {
+    local file="$1"
+    if [ -s "$file" ]; then
+        [ "$(head -n 1 "$file" | base64 -d 2>/dev/null | wc -c)" -eq 32 ] ||
+            die "$file already holds something that is not a base64 32-byte key; not overwriting"
+        info "$file already set; keeping the data key"
+        return
+    fi
+    head -c 32 /dev/urandom | base64 >"$file"
+    chmod 0600 "$file"
+    info "data key written to $file; back it up offline, apart from database backups: if it is lost, every TOTP seed and kubeconfig is lost"
 }
 
 mode_manager() {
-    local name="" cert="" key="" ca="" vault_addr="" vault_ca="" vault_token="" key_ref="bitscan-totp"
+    local name="" cert="" key="" ca=""
     local sink="" sink_ca="" release="" listen="" admin=""
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -328,10 +251,6 @@ mode_manager() {
             --ca) ca="$2"; shift 2 ;;
             --sink) sink="$2"; shift 2 ;;
             --sink-ca) sink_ca="$2"; shift 2 ;;
-            --vault-addr) vault_addr="$2"; shift 2 ;;
-            --vault-ca) vault_ca="$2"; shift 2 ;;
-            --vault-token-file) vault_token="$2"; shift 2 ;;
-            --totp-key) key_ref="$2"; shift 2 ;;
             --release-dir) release="$2"; shift 2 ;;
             --listen) listen="$2"; shift 2 ;;
             --admin) admin="$2"; shift 2 ;;
@@ -339,20 +258,18 @@ mode_manager() {
                 cat <<EOF
 Usage: sudo $PROG manager --name mgr.example --cert manager.crt --key manager.key [--ca manager-ca.pem]
            --sink syslog+tls://sink.example:6514 | https://audit.example/bitscan [--sink-ca CA.pem]
-           --vault-addr https://openbao.example:8200 [--vault-ca CA.pem] --vault-token-file FILE
-           --release-dir DIR [--totp-key bitscan-totp] [--listen 0.0.0.0:8443] [--admin NAME]
+           --release-dir DIR [--listen 0.0.0.0:8443] [--admin NAME]
 
-Order: the audit sink is checked first (TLS), then OpenBao (TLS and token),
-then PostgreSQL, user and folders, configuration and secrets, the OpenBao
-renewal timer, the software, the units, the schema, the manager and the first
-admin. Safe to run again: secrets that are already set are kept.
+Order: the audit sink is checked first (TLS), then PostgreSQL, user and
+folders, configuration and secrets (including the data key), the software, the
+units, the schema, the manager and the first admin. Safe to run again: secrets
+that are already set, including the data key, are kept.
 
 --release-dir holds the wheel, the requirements file, the four unit files and
 SHA256SUMS, copied by hand from the release page (never fetched from the
 download host). --ca is the CA that signed the manager's certificate, for the
-readyz check; leave it out for a public CA. --sink-ca and --vault-ca add a
-private CA to the system CA store, which the manager verifies against.
---vault-token-file is needed on the first run only.
+readyz check; leave it out for a public CA. --sink-ca adds a private CA to the
+system CA store, which the manager verifies against.
 EOF
                 return ;;
             *) die "manager: unknown option $1" ;;
@@ -361,9 +278,7 @@ EOF
     need_root
     [ -n "$name" ] || die "manager: --name is required"
     [ -n "$sink" ] || die "manager: --sink is required"
-    [ -n "$vault_addr" ] || die "manager: --vault-addr is required"
     [ -n "$release" ] || die "manager: --release-dir is required"
-    case "$vault_addr" in https://*) ;; *) die "manager: --vault-addr must be https://" ;; esac
     case "$sink" in syslog+tls://*|https://*) ;; *) die "manager: --sink must be syslog+tls:// or https://" ;; esac
     local port="${listen##*:}"
     port="${port:-8443}"
@@ -391,12 +306,6 @@ EOF
         *) read -r sh sp < <(url_host_port "$sink" 443) ;;
     esac
     check_tls "$sh" "$sp" "audit sink"
-
-    step "OpenBao TLS"
-    if [ -n "$vault_ca" ]; then install_ca "$vault_ca" bitscan-openbao-ca; fi
-    local vh vp
-    read -r vh vp < <(url_host_port "$vault_addr" 443)
-    check_tls "$vh" "$vp" "OpenBao"
 
     step "Packages"
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
@@ -516,12 +425,10 @@ SQL
     install -d -o root -g root -m 0755 /etc/bitscan
     install -d -o root -g root -m 0700 "$SECRETS"
     [ -e "$ENV_FILE" ] || install -o root -g root -m 0600 /dev/null "$ENV_FILE"
-    for f in app.dsn retention.dsn migrate.dsn tls.crt tls.key vault.token; do
+    for f in app.dsn retention.dsn migrate.dsn tls.crt tls.key; do
         [ -e "$SECRETS/$f" ] || install -o root -g root -m 0600 /dev/null "$SECRETS/$f"
     done
     {
-        printf 'BITSCAN_VAULT_ADDR=%s\n' "$vault_addr"
-        printf 'BITSCAN_TOTP_KEY_REF=%s\n' "$key_ref"
         printf 'BITSCAN_AUDIT_SINK=%s\n' "$sink"
         if [ -n "$listen" ]; then printf 'BITSCAN_LISTEN=%s\n' "$listen"; fi
     } >"$ENV_FILE"
@@ -532,57 +439,7 @@ SQL
     cat "$cert" >"$SECRETS/tls.crt"
     cat "$key" >"$SECRETS/tls.key"
     info "certificate and key copied; delete your working copy of $key"
-    if [ -n "$vault_token" ]; then
-        need_file "$vault_token" "--vault-token-file"
-        sed -n '1p' "$vault_token" >"$SECRETS/vault.token"
-        info "OpenBao token copied; delete $vault_token"
-    fi
-    need_file "$SECRETS/vault.token" "OpenBao token (pass --vault-token-file)"
-
-    step "OpenBao token check"
-    check_vault_token "$vault_addr" "$key_ref"
-
-    step "OpenBao token renewal timer"
-    cat >/usr/local/sbin/bitscan-openbao-renew <<'EOF'
-#!/bin/sh
-# Renews the Bitscan manager's periodic OpenBao token. The token reaches curl
-# on standard input, never on the command line.
-set -eu
-sed -n '1s/^/X-Vault-Token: /p' "$CREDENTIALS_DIRECTORY/vault_token" |
-    curl -sS --fail --proto =https -o /dev/null -H @- --data '{}' \
-        "${BITSCAN_VAULT_ADDR%/}/v1/auth/token/renew-self"
-EOF
-    chmod 0755 /usr/local/sbin/bitscan-openbao-renew
-    cat >/etc/systemd/system/bitscan-openbao-renew.service <<'EOF'
-[Unit]
-Description=Renew the Bitscan manager's OpenBao token
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=oneshot
-DynamicUser=yes
-EnvironmentFile=/etc/bitscan/manager.env
-LoadCredential=vault_token:/etc/bitscan/secrets/vault.token
-ExecStart=/usr/local/sbin/bitscan-openbao-renew
-EOF
-    cat >/etc/systemd/system/bitscan-openbao-renew.timer <<'EOF'
-[Unit]
-Description=Renew the Bitscan manager's OpenBao token twice a day
-
-[Timer]
-OnCalendar=*-*-* 00,12:00:00
-RandomizedDelaySec=1h
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-    chmod 0644 /etc/systemd/system/bitscan-openbao-renew.service /etc/systemd/system/bitscan-openbao-renew.timer
-    systemctl daemon-reload
-    systemctl start bitscan-openbao-renew.service
-    systemctl enable --now bitscan-openbao-renew.timer >/dev/null 2>&1
-    info "renewal ran once and is scheduled twice a day"
+    make_data_key "$SECRETS/data.key"
 
     step "Software $version"
     [ -x /opt/bitscan-manager/bin/pip ] || (umask 022 && python3.12 -m venv /opt/bitscan-manager)
@@ -649,7 +506,7 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# 5. agent: install and enrol bitscan-agent on this host (agent-install.md)
+# 4. agent: install and enrol bitscan-agent on this host (agent-install.md)
 # ---------------------------------------------------------------------------
 AGENT_CA=/etc/bitscan/ca.pem
 INSTALL_ENV=/etc/bitscan/install.env
@@ -849,11 +706,10 @@ MODE="${1:-}"
 [ $# -gt 0 ] && shift
 case "$MODE" in
     ca) mode_ca "$@" ;;
-    openbao) mode_openbao "$@" ;;
     sink) mode_sink "$@" ;;
     manager) mode_manager "$@" ;;
     agent) mode_agent "$@" ;;
     *)
-        sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
         exit 2 ;;
 esac

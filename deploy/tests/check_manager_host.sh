@@ -6,7 +6,7 @@
 #
 # TREE is a copy of the M6 tree (spec and check_units_verbatim.py). SECRETS_DIR
 # holds one file per secret value the walk used (database passwords, admin
-# password, vault token); the journal canary greps for each value, which is
+# password); the journal canary greps for each value and for the data key line, which is
 # copied in for the grep only and removed again. Prints one line per check,
 # `PASS|FAIL <check> <what> :: <evidence>`, and a total; exit 1 on any FAIL.
 set -u
@@ -57,11 +57,11 @@ want='root:root 755 /etc/bitscan
 root:root 600 /etc/bitscan/manager.env
 root:root 700 /etc/bitscan/secrets
 root:root 600 /etc/bitscan/secrets/app.dsn
+root:root 600 /etc/bitscan/secrets/data.key
 root:root 600 /etc/bitscan/secrets/migrate.dsn
 root:root 600 /etc/bitscan/secrets/retention.dsn
 root:root 600 /etc/bitscan/secrets/tls.crt
 root:root 600 /etc/bitscan/secrets/tls.key
-root:root 600 /etc/bitscan/secrets/vault.token
 root:root 755 /var/lib/bitscan
 root:bitscan-manager 750 /var/lib/bitscan/bits
 bitscan-manager:bitscan-manager 750 /var/lib/bitscan/bits/uploaded
@@ -71,16 +71,17 @@ root:root 777 /usr/bin/bitscan-manager'
 got=$(x 'stat -c "%U:%G %a %n" /etc/bitscan /etc/bitscan/manager.env /etc/bitscan/secrets /etc/bitscan/secrets/* /var/lib/bitscan /var/lib/bitscan/bits /var/lib/bitscan/bits/uploaded /var/lib/bitscan/audit-queue /opt/bitscan-manager /usr/bin/bitscan-manager')
 [ "$got" = "$want" ]
 res CHK-M6-047 $? "owners and modes of /etc/bitscan, secrets, /var/lib/bitscan, the venv and the link" "$(diff <(echo "$want") <(echo "$got") | grep '^[<>]' || echo same)"
-# manager-install.md §5: the three required settings, plus only the optional BITSCAN_LISTEN and
+# manager-install.md §5: the one required setting (BITSCAN_AUDIT_SINK; no vault variable any more,
+# TS §8.6 Data key), plus only the optional BITSCAN_LISTEN and
 # BITSCAN_BITS_DIR the runbook names (M11: test managers set BITSCAN_BITS_DIR, REQ-291); any other
 # key, a key given twice or a missing required one is a FAIL
 out=$(x 'grep -vE "^\s*(#|$)" /etc/bitscan/manager.env | sed "s/=.*//" | sort | tr "\n" " "; echo; grep -ciE "password|token|dsn|_FILE|secret" /etc/bitscan/manager.env')
 keys=$(head -1 <<<"$out" | tr ' ' '\n' | grep -v '^$')
-req=$(grep -cxE 'BITSCAN_(AUDIT_SINK|TOTP_KEY_REF|VAULT_ADDR)' <<<"$keys")
-extra=$(grep -vxE 'BITSCAN_(AUDIT_SINK|TOTP_KEY_REF|VAULT_ADDR|LISTEN|BITS_DIR)' <<<"$keys" | tr '\n' ' ')
+req=$(grep -cxE 'BITSCAN_AUDIT_SINK' <<<"$keys")
+extra=$(grep -vxE 'BITSCAN_(AUDIT_SINK|LISTEN|BITS_DIR)' <<<"$keys" | tr '\n' ' ')
 dups=$(uniq -d <<<"$keys" | tr '\n' ' ')
-[ "$req" = 3 ] && [ -z "$extra" ] && [ -z "$dups" ] && [ "$(tail -1 <<<"$out")" = 0 ]
-res CHK-M6-047 $? "manager.env holds the three required settings and only the optional BITSCAN_LISTEN, BITSCAN_BITS_DIR; no secret or *_FILE" \
+[ "$req" = 1 ] && [ -z "$extra" ] && [ -z "$dups" ] && [ "$(tail -1 <<<"$out")" = 0 ]
+res CHK-M6-047 $? "manager.env holds BITSCAN_AUDIT_SINK and only the optional BITSCAN_LISTEN, BITSCAN_BITS_DIR; no vault variable, secret or *_FILE" \
 	"keys: $(tr '\n' ' ' <<<"$keys"); other keys: [${extra}]; twice: [${dups}]; secret-like lines: $(tail -1 <<<"$out")"
 
 # CHK-M6-055 REQ-140 (5): writable persistent mounts in the service's namespace
@@ -99,14 +100,24 @@ out=$(x 'sudo -u bitscan-manager ls /etc/bitscan/secrets 2>&1; echo rc=$?')
 grep -q 'Permission denied' <<<"$out"
 res CHK-M6-056 $? "bitscan-manager cannot list /etc/bitscan/secrets" "$out"
 out=$(x 'ls -1 /run/credentials/bitscan-manager.service | tr "\n" " "')
-[ "$out" = "app_dsn retention_dsn tls_cert tls_key vault_token " ]
-res CHK-M6-056 $? "the service's credentials folder holds exactly app_dsn retention_dsn tls_cert tls_key vault_token" "$out"
+[ "$out" = "app_dsn data_key retention_dsn tls_cert tls_key " ]
+res CHK-M6-056 $? "the service's credentials folder holds exactly app_dsn data_key retention_dsn tls_cert tls_key" "$out"
 out=$(x 'pid=$(systemctl show -p MainPID --value bitscan-manager); tr "\0" "\n" </proc/$pid/environ | grep "^BITSCAN_" | sed "s/=.*//" | sort | tr "\n" " "; echo; tr "\0" "\n" </proc/$pid/environ | grep "_FILE=" | sort')
 ! grep -q MIGRATE <<<"$out" && grep -q 'BITSCAN_DB_DSN_FILE=/run/credentials/bitscan-manager.service/app_dsn' <<<"$out"
 res CHK-M6-056 $? "the service environment points into its credentials folder and has no migrate DSN" "$out"
 out=$(x 'for u in bitscan-manager.service bitscan-manager-migrate.service bitscan-manager-maintain.service; do printf "%s:" $u; systemctl cat $u | grep -c "^LoadCredential=migrate_dsn:"; done | tr "\n" " "')
 [ "$out" = "bitscan-manager.service:0 bitscan-manager-migrate.service:1 bitscan-manager-maintain.service:1 " ]
 res CHK-M6-056 $? "only the migrate and maintain units load migrate_dsn (as systemd loaded them)" "$out"
+# CHK-M12-024 REQ-295 (TS §8.6 Data key, §8.7): the data key is a credential of the manager unit only
+out=$(x 'for u in bitscan-manager.service bitscan-manager-migrate.service bitscan-manager-maintain.service; do printf "%s:" $u; systemctl cat $u | grep -c "^LoadCredential=data_key:/etc/bitscan/secrets/data.key$"; done | tr "\n" " "')
+[ "$out" = "bitscan-manager.service:1 bitscan-manager-migrate.service:0 bitscan-manager-maintain.service:0 " ]
+res CHK-M12-024 $? "only the manager unit loads data_key (as systemd loaded it)" "$out"
+out=$(x 'pid=$(systemctl show -p MainPID --value bitscan-manager); tr "\0" "\n" </proc/$pid/environ | grep -E "^BITSCAN_(DATA_KEY_FILE|VAULT|TOTP)" | sort | tr "\n" " "')
+[ "$out" = "BITSCAN_DATA_KEY_FILE=/run/credentials/bitscan-manager.service/data_key " ]
+res CHK-M12-024 $? "the service environment sets BITSCAN_DATA_KEY_FILE into its credentials folder and no BITSCAN_VAULT_* / TOTP_KEY_REF" "$out"
+out=$(x 'b64=$(head -1 /etc/bitscan/secrets/data.key); printf "%s" "$b64" | base64 -d | wc -c; sudo -u bitscan-manager cat /etc/bitscan/secrets/data.key 2>&1 | head -1')
+[ "$(head -1 <<<"$out")" = 32 ] && grep -q 'Permission denied' <<<"$out"
+res CHK-M12-024 $? "data.key decodes to 32 bytes; bitscan-manager cannot read the source file (only its credential copy)" "$(sed 1q <<<"$out") / $(tail -1 <<<"$out" | cut -c1-80)"
 out=$(x 'journalctl -u bitscan-manager-migrate -u bitscan-manager-maintain -o json --no-pager | python3.12 -I -c "import json,sys; e=[json.loads(l) for l in sys.stdin]; print(sorted({x.get(\"_UID\") for x in e if x.get(\"SYSLOG_IDENTIFIER\") == \"bitscan-manager\"}))"; id -u bitscan-manager')
 uids=$(head -1 <<<"$out")
 mu=$(tail -1 <<<"$out")
@@ -128,11 +139,11 @@ toks=$(sed '$d' <<<"$out")
 res CHK-M6-058 $? "no bsu_/bsk_/bsa_/bse_ token in the whole journal ($(tail -1 <<<"$out") lines)" "${toks:-none}"
 if [ -n "$SECRETS" ]; then
 	cat "$SECRETS"/* | docker exec -i "$CT" bash -c 'umask 077; cat > /root/canary.pat'
-	docker exec "$CT" bash -c "awk 'NR==2' /etc/bitscan/secrets/tls.key >> /root/canary.pat"
+	docker exec "$CT" bash -c "awk 'NR==2' /etc/bitscan/secrets/tls.key >> /root/canary.pat; head -1 /etc/bitscan/secrets/data.key >> /root/canary.pat"
 	n=$(x 'wc -l < /root/canary.pat')
 	hit=$(x 'journalctl --no-pager -o cat | grep -cFf /root/canary.pat; rm -f /root/canary.pat')
 	[ "$hit" = 0 ]
-	res CHK-M6-058 $? "no DSN password, admin password, vault token or key text in the journal ($n patterns)" "matching lines: $hit"
+	res CHK-M6-058 $? "no DSN password, admin password, key text or data key line in the journal ($n patterns)" "matching lines: $hit"
 else
 	res CHK-M6-058 1 "secret canary" "no SECRETS_DIR given"
 fi

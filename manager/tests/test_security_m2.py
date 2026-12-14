@@ -6,11 +6,11 @@ Checks CHK-M2-290 to CHK-M2-294 of tests/m2/test-plan.md.
   database: agent-prefixed tokens on every user route; API tokens of every role
   on every M2 sensitive, session-only and TOTP route.
 - CHK-M2-292 to -294 share one end-to-end flow against the real `serve`
-  (Linux, as G27) with the fake HTTPS audit sink and the fake vault:
+  (Linux, as G27) with the fake HTTPS audit sink and a data key file:
   `users create-admin` (CLI) -> restricted sign-in -> TOTP enrolment -> TOTP
   sign-in -> POST /users -> POST /api-tokens -> DELETE /api-tokens/{id}, then a
-  TOTP replacement, a password change, vault errors, failed sign-ins and
-  logout, and serve stop.
+  TOTP replacement, a password change, a cipher failure (a TOTP seed stored
+  under another key), failed sign-ins and logout, and serve stop.
 """
 
 import base64
@@ -40,6 +40,7 @@ from bitscan_manager.services.audit.chain import HashInput, compute_row_hash
 
 from .canary import new_canary, sweep
 from .conftest import PgServer
+from .data_key_support import OTHER_KEY_B64, make_cipher
 from .test_auth_dependencies import api_routes
 from .test_totp_enrol import Cipher, Clock, Gate
 
@@ -349,10 +350,9 @@ def flow(
 ) -> Iterator[Flow]:
     from .certs import make_pki
     from .fake_sink import https_sink, server_context
-    from .fake_vault import fake_vault
     from .test_cli_users_pg import run as run_users
     from .test_serve_linux import (
-        CANARY_VAULT,
+        CANARY_KEY,
         env_for,
         free_port,
         https_get,
@@ -363,7 +363,7 @@ def flow(
     tmp = tmp_path_factory.mktemp("e2e")
     pki = make_pki(tmp / "pki")
     admin_pw, viewer_pw, viewer_pw2 = (new_canary(k) for k in ("adm", "vw", "vw2"))
-    bad_pw, bad_pw2, vault_err = (new_canary(k) for k in ("bad", "bad2", "verr"))
+    bad_pw, bad_pw2, cipher_err = (new_canary(k) for k in ("bad", "bad2", "cerr"))
     admin, viewer = f"e2e-adm-{secrets.token_hex(3)}", f"e2e-vw-{secrets.token_hex(3)}"
     dsn_pw = [
         str(conninfo_to_dict(migrated_db.dsn(r))["password"])
@@ -373,13 +373,8 @@ def flow(
     cli: list[str] = []
     tokens: list[str] = []
     secrets_seen: list[str] = []
-    sink_leaf, vault_leaf, serve_leaf = (pki.leaf(n) for n in ("sink", "vault", "srv"))
-    with (
-        https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-        fake_vault(
-            server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT
-        ) as vault,
-    ):
+    sink_leaf, serve_leaf = (pki.leaf(n) for n in ("sink", "srv"))
+    with https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink:
         port = free_port()
         env = env_for(
             migrated_db,
@@ -388,7 +383,6 @@ def flow(
             serve_leaf,
             f"https://localhost:{sink.port}/audit",
             port,
-            BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{vault.port}",
         )
         start_id = max_audit_id(migrated_db)
         made = run_users(
@@ -516,11 +510,22 @@ def flow(
             )
             assert st.status == 200, st.body
             v2 = issued(st, "token")
-            # vault errors: the vault answers 500 with a canary in its body
-            vault.mode, vault.status = "status", 500
-            vault.raw = json.dumps({"errors": [vault_err]}).encode()
+            # cipher failure: the admin's TOTP seed is stored under another key
+            # (a wrong key; TS §8.6: 503, nothing changes), the plaintext is a canary
+            foreign = make_cipher(OTHER_KEY_B64).encrypt(cipher_err.encode())
+            with migrated_db.connect("bitscan_app") as c:
+                row = c.execute(
+                    "SELECT totp_secret_enc FROM app_user WHERE username = %s",
+                    (admin,),
+                ).fetchone()
+                assert row is not None
+                good_enc = str(row[0])
+                c.execute(
+                    "UPDATE app_user SET totp_secret_enc = %s WHERE username = %s",
+                    (foreign, admin),
+                )
             st = call(
-                "login-vault-down",
+                "login-cipher-down",
                 "POST",
                 login,
                 body={
@@ -529,8 +534,12 @@ def flow(
                     "totp_code": totp.code(seed_of(secret_b)),
                 },
             )
-            assert st.status != 200, st.body
-            vault.mode = "good"
+            assert st.status == 503, st.body
+            with migrated_db.connect("bitscan_app") as c:
+                c.execute(
+                    "UPDATE app_user SET totp_secret_enc = %s WHERE username = %s",
+                    (good_enc, admin),
+                )
             # failed sign-ins (last, so back-off cannot touch the steps above)
             st = call(
                 "login-unknown",
@@ -579,8 +588,10 @@ def flow(
                 viewer_pw2,
                 bad_pw,
                 bad_pw2,
-                vault_err,
-                CANARY_VAULT,
+                cipher_err,
+                foreign,
+                good_enc,
+                CANARY_KEY,
                 *dsn_pw,
                 *secrets_seen,
                 *tokens,

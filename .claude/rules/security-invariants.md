@@ -15,7 +15,7 @@ These apply to all code. Each line is a hard rule from the approved spec; breaki
 ## Accepted risks (TS §8.1) — document, never "mitigate" with signing
 
 - Anyone who controls the manager, or holds an admin TOTP session, can make every agent host where the scanner role is on (all hosts by default, owner decisions 2026-11-15, 2026-11-23) run `cmax audit -vvv -y` as root (TS §3.8, §8.1).
-- Owner decision 2026-11-23: the manager stores uploaded cluster-admin kubeconfigs (vault-encrypted). Whoever controls the manager, its database together with the vault, or an admin TOTP session controls every uploaded cluster; root on a scanner can read a kubeconfig while its audit runs (TS §8.1). A kubeconfig is never logged, returned by the API, put in a payload, result or file, or written to disk on the scanner.
+- Owner decision 2026-11-23: the manager stores uploaded cluster-admin kubeconfigs (encrypted with the manager's data key). Whoever controls the manager, its database together with the data key file, or an admin TOTP session controls every uploaded cluster; root on a scanner can read a kubeconfig while its audit runs (TS §8.1). A kubeconfig is never logged, returned by the API, put in a payload, result or file, or written to disk on the scanner.
 - Jobs are not signed. Whoever controls the manager or its database, or holds a stolen admin session or admin API token, can make every host return any file. Mitigations are least-privilege DB roles, admin TOTP, the hash-chained and externally shipped audit log, and alerts on every import.
 - A compromised `bitscan-agent` can make its host's runner read any file there; treat it as a compromise of every secret on that host (TS §3.7). The agent and runner job checks catch mistakes, not attacks.
 - Without pinning, a holder of a publicly trusted certificate for the manager's hostname can impersonate the manager to that agent. Pinning stays optional.
@@ -30,7 +30,7 @@ These apply to all code. Each line is a hard rule from the approved spec; breaki
 - Raw stdout and stderr are returned only to the operator and admin roles; viewers never receive `stdout` or `stderr` (TS §6.2).
 - Output is redacted on the host before truncation; unredacted output never leaves the host or reaches the spool (TS §3.5). Backups are encrypted.
 - Operator and ExpectedResult (`eval_spec`) stay on the manager and are never sent to agents (TS §3.5).
-- Manager secrets come from systemd `LoadCredential=` files or the vault, never from the repository or plain environment values (TS §8.7).
+- Manager secrets come from systemd `LoadCredential=` files, never from the repository or plain environment values (TS §8.7).
 
 ## Data handling
 

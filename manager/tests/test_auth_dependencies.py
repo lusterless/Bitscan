@@ -113,7 +113,7 @@ class Env:
                     f"u-{secrets.token_hex(5)}",
                     "$argon2id$x",
                     role,
-                    "vault:v1:x" if totp else None,
+                    "bitscan:v1:x" if totp else None,
                     disabled,
                     self.clock.at,
                 ),
@@ -524,7 +524,7 @@ def test_admin_api_token_without_totp_is_refused_and_not_counted(env: Env) -> No
     assert env.limits.drain() == []
     with env.conn() as c:
         c.execute(
-            "UPDATE app_user SET totp_secret_enc = 'vault:v1:y' WHERE user_id = %s",
+            "UPDATE app_user SET totp_secret_enc = 'bitscan:v1:y' WHERE user_id = %s",
             (admin,),
         )
     assert env.get("/t/admin", api).status_code == 200

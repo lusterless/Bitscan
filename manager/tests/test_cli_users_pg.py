@@ -125,7 +125,7 @@ def test_existing_username_exits_non_zero_with_no_change(
 
 @contextmanager
 def app_client(server: PgServer) -> Iterator[Any]:
-    """The real app on the migrated database (fake vault cipher and sink gate)."""
+    """The real app on the migrated database (real data key cipher and sink gate)."""
     from fastapi.testclient import TestClient
     from pydantic import SecretStr
 
@@ -385,7 +385,7 @@ def test_only_postgresql_is_contacted(migrated_db: PgServer, dsn_file: Path) -> 
 
     psycopg reaches PostgreSQL through libpq in C, which raises no Python audit
     event, so a correct CLI records nothing of its own; any Python-level
-    connect or lookup (vault, sink, HTTP) must name the PostgreSQL port. After
+    connect or lookup (sink, HTTP) must name the PostgreSQL port. After
     the command the subprocess makes one probe connect to PROBE_PORT, which the
     recorder must see: that proves the recorder would catch a connect.
     """

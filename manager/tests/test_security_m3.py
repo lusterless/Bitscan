@@ -7,7 +7,7 @@ Checks CHK-M3-301, -302, -303 and -317 of tests/m3/test-plan.md.
   real rows), and no issued token at rest after 20 enrolments, 5 rotations and
   5 enrolment tokens.
 - CHK-M3-317 and -302 share one chain against the real `serve` (Linux, as
-  G27) with the fake HTTPS audit sink and the fake vault: create a `bse_`
+  G27) with the fake HTTPS audit sink and a data key file: create a `bse_`
   (TOTP session) -> enrol held -> approve -> heartbeat -> pull the inventory job
   -> a results post (409) -> upload -> GET /agents/{id} shows os_info and the
   snapshot -> rotate -> use the new token -> revoke -> both tokens 401, plus
@@ -668,10 +668,9 @@ def chain(  # noqa: PLR0915
 ) -> Iterator[Chain]:
     from .certs import make_pki
     from .fake_sink import https_sink, server_context
-    from .fake_vault import fake_vault
     from .test_cli_users_pg import run as run_users
     from .test_serve_linux import (
-        CANARY_VAULT,
+        CANARY_KEY,
         env_for,
         free_port,
         https_get,
@@ -688,13 +687,8 @@ def chain(  # noqa: PLR0915
     last_error = new_canary("lasterr")
     admin = f"m3c-adm-{secrets.token_hex(3)}"
     steps: list[Step] = []
-    sink_leaf, vault_leaf, serve_leaf = (pki.leaf(n) for n in ("sink", "vault", "srv"))
-    with (
-        https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink,
-        fake_vault(
-            server_context(vault_leaf.cert, vault_leaf.key), CANARY_VAULT
-        ) as vault,
-    ):
+    sink_leaf, serve_leaf = (pki.leaf(n) for n in ("sink", "srv"))
+    with https_sink(server_context(sink_leaf.cert, sink_leaf.key)) as sink:
         port = free_port()
         env = env_for(
             migrated_db,
@@ -703,7 +697,6 @@ def chain(  # noqa: PLR0915
             serve_leaf,
             f"https://localhost:{sink.port}/audit",
             port,
-            BITSCAN_VAULT_ADDR=f"https://127.0.0.1:{vault.port}",
         )
         start_id = max_audit_id(migrated_db)
         made = run_users(
@@ -989,7 +982,7 @@ def chain(  # noqa: PLR0915
             output=s.output(),
             posts=posts,
             tokens=tokens,
-            secrets=[admin_pw, secret, stdout, stderr, pkg_name, raw_value],
+            secrets=[admin_pw, secret, stdout, stderr, pkg_name, raw_value, CANARY_KEY],
             agent_id=A,
             job_id=J,
             last_error=last_error,

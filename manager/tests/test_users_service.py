@@ -55,7 +55,7 @@ class Users:
             uid,
             name or f"u{uid}",
             "$argon2id$x",
-            "vault:v1:c" if totp else None,
+            "bitscan:v1:c" if totp else None,
             5 if totp else None,
             role,
             disabled,
@@ -622,7 +622,7 @@ def test_exactly_one_alert_per_event(env: tuple[Users, Tokens, Audit]) -> None:
     )
     assert [e["alert"] for e in audit.entries] == ["user_created"]
     audit.entries.clear()
-    enc = "vault:v1:" + "c"
+    enc = "bitscan:v1:" + "c"
     users.rows[uid] = replace(users.rows[uid], totp_secret_enc=enc, totp_last_step=1)
     change_role(
         users, tokens, audit, actor="user:1", user_id=uid, role="admin", now=NOW

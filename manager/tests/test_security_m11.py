@@ -144,9 +144,6 @@ FROZEN = {
     "auth/dependencies.py": (
         "1dfc6ef504308e331e9e2b39cc631e322ef831a99c97b7417190406252dda299"
     ),
-    "auth/login.py": (
-        "a2b0cbdaad4e9930266ab891e48fbee9eac06aa454b34cece7037ac0dd032233"
-    ),
     "auth/password_change.py": (
         "3586ba756352db10200a53e76991c50127123ce24f9bbe19ae97bb71ae7b77ec"
     ),
@@ -161,12 +158,6 @@ FROZEN = {
     ),
     "auth/totp.py": (
         "de2cd01735f3f2d66fa914a0c991b2c0a51e4e067ceb053973884a3d156d8c2c"
-    ),
-    "auth/totp_enrol.py": (
-        "a26dfcb2ee45a5cdece14d23d3189f8a78962fe5fab805569ee7f13876827d9f"
-    ),
-    "auth/vault.py": (
-        "7332a1070be2268a2913006a80a16af7c11d6e74771c44ef308b9d22ea0ca8d9"
     ),
     "db/migrations/versions/__init__.py": (
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -248,6 +239,18 @@ FROZEN = {
 # the web session cookie and own-session routes (TS §6.2, §6.3, §8.1;
 # work/decisions.md 2026-11-12). The sha256 of the changed or added file.
 POST_M11_PINS = {
+    # Data key replaces the vault (TS §8.6; work/decisions.md 2026-12-14; REQ-293,
+    # REQ-294): auth/vault.py is gone, auth/data_key.py is new, and login.py
+    # (docstring only) and totp_enrol.py (CipherUnavailable) changed.
+    "auth/data_key.py": (
+        "125b22567c8376295b974ce119713442acb22530d31c05ca567370681b356505"
+    ),
+    "auth/login.py": (
+        "07c956ea42c2e7868f55476ec53b1d082919c3df29651e777a41b094d26f244f"
+    ),
+    "auth/totp_enrol.py": (
+        "da5e242f1d2a9eb7d25d053c238191b02848c9318efcd3f1d62c3467604e8401"
+    ),
     "auth/dependencies.py": (
         "f025bb451df0f69c6bbd6b3c0e76687e67b0b9c4912b74e606ddbf60bcd0a193"
     ),

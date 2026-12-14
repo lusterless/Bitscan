@@ -29,7 +29,7 @@ SH_BAD = [
     (re.compile(r"PGPASSWORD"), "PGPASSWORD on a command line"),
     (re.compile(r"--password(?:=|\s+\S)"), "--password with a value"),
     (re.compile(r"(?i)\b(?:password|passwd|token|secret)=(?!<)[^\s'\"]+"), "a secret assignment on a command line"),
-    (re.compile(r"(?:echo|printf)\b[^|>]*(?:\||>)[^\n]*(?:/etc/bitscan/secrets|\.dsn|vault\.token|tls\.key)"), "a secret echoed into a file"),
+    (re.compile(r"(?:echo|printf)\b[^|>]*(?:\||>)[^\n]*(?:/etc/bitscan/secrets|\.dsn|data\.key|tls\.key)"), "a secret echoed into a file"),
     (re.compile(r"\bexport\s+BITSCAN_"), "a BITSCAN_ variable exported into the shell"),
     (re.compile(r"(?:psql|pg_dump|pg_restore|createdb|pg_basebackup)\b[^\n]*password\s*="), "a DSN with a password given as an argument"),
 ]

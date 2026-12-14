@@ -28,11 +28,11 @@ the N / N−1 runs install the v0.1.0 files with the runbook of a later tree
 steps are done the way the runbook says: blocks saved as files, `sudoedit` for
 every secret and config file (SUDO_EDITOR copies a staged file, so sudoedit
 itself keeps the mode), passwords typed at prompts through a pty (psql
-`\\password`, `users create-admin`, the apt confirmation). OpenBao and the
-audit sink are the test doubles of e2e/m6/doubles.py (#93), whose OpenBao
-token behaves as one from the §1.2 role, so the §5 token check and renewal
-timer run as written. The real OpenBao and rsyslog blocks were walked in
-TASK-133 r2 (CHK-M6-133r2-07..26) and are NOT RUN here.
+`\\password`, `users create-admin`, the apt confirmation). The audit sink is
+the test double of e2e/m6/doubles.py (#93). The §5 data key block runs as
+written (TS §8.6 "Data key", REQ-295): there is no OpenBao any more. The
+rsyslog blocks were walked in TASK-133 r2 (CHK-M6-133r2-19..22) and are NOT
+RUN here.
 
 REQ-291: manager.env sets BITSCAN_BITS_DIR, and before the manager starts the
 start check (`bits_dir_check`) stops the walk with a clear message when the
@@ -207,12 +207,11 @@ PLAN: list[tuple[str, str, str, str, str]] = [
     ("crt_check", "1.1", "sh", "openssl verify -untrusted manager.crt", "host"),
     ("lab_ca", "1.1", "sh", "-keyout manager-ca.key", "workstation"),
     ("pin", "1.1", "sh", "openssl pkey -pubin -outform DER", "host, after §5"),
-    ("bao_ca", "1.2", "sh", "openbao-ca.crt", "host"),
-    ("bao_admin", "1.2", "sh", "bao secrets enable transit", "NOT RUN (OpenBao double)"),
-    ("sink_install", "1.3", "sh", "apt install rsyslog rsyslog-gnutls", "NOT RUN (HTTPS sink double)"),
-    ("sink_conf", "1.3", "text", "DefaultNetstreamDriver=", "NOT RUN (HTTPS sink double)"),
-    ("sink_check", "1.3", "sh", "rsyslogd -N1", "NOT RUN (HTTPS sink double)"),
-    ("sink_tls", "1.3", "sh", "openssl s_client -connect sink.example:6514", "NOT RUN (HTTPS sink double)"),
+    ("sink_ca", "1.2", "sh", "bitscan-audit-sink-ca.crt", "host"),
+    ("sink_install", "1.2", "sh", "apt install rsyslog rsyslog-gnutls", "NOT RUN (HTTPS sink double)"),
+    ("sink_conf", "1.2", "text", "DefaultNetstreamDriver=", "NOT RUN (HTTPS sink double)"),
+    ("sink_check", "1.2", "sh", "rsyslogd -N1", "NOT RUN (HTTPS sink double)"),
+    ("sink_tls", "1.2", "sh", "openssl s_client -connect sink.example:6514", "NOT RUN (HTTPS sink double)"),
     ("sums", "2", "sh", "sha256sum -c --ignore-missing SHA256SUMS", "host"),
     ("apt", "3", "sh", "apt install postgresql-16", "host (pty)"),
     ("ssl", "3", "sh", "SHOW ssl", "host"),
@@ -225,12 +224,10 @@ PLAN: list[tuple[str, str, str, str, str]] = [
     ("nossl", "3", "sh", "sslmode=disable", "host, x3 roles"),
     ("folders", "4", "sh", "adduser --system", "host"),
     ("files", "5", "sh", "/dev/null /etc/bitscan/manager.env", "host"),
-    ("env", "5", "text", "BITSCAN_VAULT_ADDR=", "sudoedit (double addresses)"),
+    ("env", "5", "text", "BITSCAN_AUDIT_SINK=https://", "sudoedit (double addresses)"),
     ("pgca", "5", "sh", "postgres-ca.pem", "NOT RUN (same-host database)"),
     ("certcp", "5", "sh", "cp manager.crt /etc/bitscan/secrets/tls.crt", "host"),
-    ("bao_token", "5", "sh", "bao token create", "NOT RUN (OpenBao double; workstation path)"),
-    ("vault_check", "5", "sh", "transit/encrypt/$key", "host"),
-    ("renew", "5", "sh", "bitscan-openbao-renew.timer", "host"),
+    ("datakey", "5", "sh", "head -c 32 /dev/urandom", "host"),
     ("venv", "6", "sh", "python3.12 -m venv /opt/bitscan-manager", "host"),
     ("units", "7", "sh", "systemd-analyze verify /etc/systemd/system/bitscan-manager.service", "host"),
     ("migrate", "8", "sh", "systemctl start bitscan-manager-migrate", "host"),
@@ -239,6 +236,15 @@ PLAN: list[tuple[str, str, str, str, str]] = [
     ("sink_grep", "10", "sh", "/var/log/bitscan-audit.log", "NOT RUN as written (HTTPS sink: equivalent row)"),
     ("check", "11", "sh", "CapEff", "host"),
 ]
+
+
+def pick(bl: list[tuple[str, str]], lang: str, anchor: str) -> str:
+    """The one block of `bl` ((language, body) pairs) in `lang` that holds `anchor`; a walk that
+    selected blocks by position went stale when a block was added (M12: the data key block)."""
+    hits = [body for lg, body in bl if lg == lang and anchor in body]
+    if len(hits) != 1:
+        raise Stop(f"want exactly one ```{lang} block with {anchor!r}, found {len(hits)}")
+    return hits[0]
 
 
 def resolve(md: str) -> tuple[dict[str, str], list[str], list[str], int, int]:
@@ -353,7 +359,6 @@ def setup(tree: Path, rel: Path, work: Path) -> dict[str, str]:
         shutil.rmtree(sec)
     sec.mkdir(mode=0o700, parents=True)
     vals = {k: secrets.token_urlsafe(24) for k in ("pg_app", "pg_retention", "pg_migrate", "admin_pw")}
-    vals["vault_token"] = "m6b-vault-" + secrets.token_hex(16)
     for k, v in vals.items():
         (sec / k).write_text(v + "\n")
         os.chmod(sec / k, 0o600)
@@ -363,7 +368,7 @@ def setup(tree: Path, rel: Path, work: Path) -> dict[str, str]:
         run(["docker", "network", "create", NET])
     rc, out = run(["docker", "run", "-d", "--name", CT, "--hostname", "bitscan-mgr", "--privileged", "--cgroupns=private",
                    "--tmpfs", "/run", "--tmpfs", "/run/lock", "--network", NET, "--network-alias", HOSTNAME,
-                   "--add-host", f"{HOSTNAME}:127.0.0.1", "--add-host", "openbao.test:127.0.0.1",
+                   "--add-host", f"{HOSTNAME}:127.0.0.1",
                    "--add-host", "audit.test:127.0.0.1", "--memory", "1500m", *(x for p in PUBLISH for x in ("-p", p)), IMG])
     assert rc == 0, out
     for _ in range(60):
@@ -386,9 +391,6 @@ def setup(tree: Path, rel: Path, work: Path) -> dict[str, str]:
     sh("cat > /home/admin/bin/m6b-editor && chmod 0700 /home/admin/bin/m6b-editor", stdin=editor, wd="/home/admin")
     for f in ("doubles.py", "mgr_api.py"):
         run(["docker", "cp", str(tree / "e2e" / "m6" / f), f"{CT}:/opt/m6b/{f}"])
-    run(["docker", "cp", str(tree / "manager" / "tests" / "fake_vault.py"), f"{CT}:/opt/m6b/fake_vault.py"])
-    run(["docker", "cp", str(sec / "vault_token"), f"{CT}:/opt/m6b/vault.token"])
-    root("chmod 0600 /opt/m6b/vault.token")
     return vals
 
 
@@ -428,7 +430,7 @@ def walk_pki(B: dict[str, str], work: Path) -> Path:
         f"rc {rc}; {out[-300:]}; modes {modes}; {ca_ext}; {ver}",
         rc == 0 and set(modes.values()) == {"0o600"} and "CA:TRUE" in ca_ext and "Certificate Sign, CRL Sign" in ca_ext and ver.strip().endswith(": OK"))
     # environment: the doubles' leaf from the same lab CA (both double names, one process)
-    (lab / "doubles.ext").write_text("subjectAltName=DNS:openbao.test,DNS:audit.test,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\n"
+    (lab / "doubles.ext").write_text("subjectAltName=DNS:audit.test,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\n"
                                      "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
     for argv in (["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-noenc", "-keyout", "doubles.key",
                   "-out", "doubles.csr", "-subj", "/CN=bitscan test doubles"],
@@ -438,9 +440,9 @@ def walk_pki(B: dict[str, str], work: Path) -> Path:
     os.chmod(lab / "doubles.key", 0o600)
     secret_line(lab / "doubles.key")
     for src, dst in (("manager.crt", f"{REL}/manager.crt"), ("manager.key", f"{REL}/manager.key"), ("manager-ca.pem", f"{REL}/manager-ca.pem"),
-                     ("manager-ca.pem", f"{REL}/openbao-ca.pem"), ("doubles.crt", "/opt/m6b/doubles.crt"), ("doubles.key", "/opt/m6b/doubles.key")):
+                     ("manager-ca.pem", f"{REL}/sink-ca.pem"), ("doubles.crt", "/opt/m6b/doubles.crt"), ("doubles.key", "/opt/m6b/doubles.key")):
         run(["docker", "cp", str(lab / src), f"{CT}:{dst}"])
-    root(f"chown admin:admin {REL}/manager.crt {REL}/manager.key {REL}/manager-ca.pem {REL}/openbao-ca.pem; chmod 0600 {REL}/manager.key /opt/m6b/doubles.key")
+    root(f"chown admin:admin {REL}/manager.crt {REL}/manager.key {REL}/manager-ca.pem {REL}/sink-ca.pem; chmod 0600 {REL}/manager.key /opt/m6b/doubles.key")
     rc, found = root("find / -xdev -name manager-ca.key 2>/dev/null; true")
     row("CHK-M11-290", "§1.1 'keep manager-ca.key off every Bitscan host'", "no manager-ca.key on the manager host", found.strip() or "none", found.strip() == "")
     return lab
@@ -476,16 +478,15 @@ def walk(tree: Path, runbook: Path, vals: dict[str, str], work: Path) -> None:  
 
     # §1.1 workstation, then §1.2 trust on the host, then the §1.1 certificate check
     walk_pki(B, work)
-    rc, out = sh(sub(B["bao_ca"]))
-    rc2, st = root("stat -c '%U:%G %a' /usr/local/share/ca-certificates/openbao-ca.crt")
-    row("CHK-M11-290", "§1.2 the OpenBao CA (the doubles' lab CA) into the system store", "rc 0; root:root 644; update-ca-certificates done",
+    rc, out = sh(sub(B["sink_ca"]))
+    rc2, st = root("stat -c '%U:%G %a' /usr/local/share/ca-certificates/bitscan-audit-sink-ca.crt")
+    row("CHK-M11-290", "§1.2 the audit sink's CA (the doubles' lab CA) into the system store", "rc 0; root:root 644; update-ca-certificates done",
         f"rc {rc}; {out[-200:]}; {st}", rc == 0 and st.strip() == "root:root 644" and "!! rc=" not in out)
     rc, out = sh(sub(B["crt_check"]))
     row("CHK-M11-290", "§1.1 certificate check block on the manager host (CA now in the system store)",
         f"subject CN={HOSTNAME}, SAN DNS:{HOSTNAME}, cmp silent, 'manager.crt: OK'", f"rc {rc}; {out}",
         rc == 0 and f"DNS:{HOSTNAME}" in out and "manager.crt: OK" in out and "differ" not in out)
-    notrun("CHK-M11-290", "§1.2 OpenBao admin block (Transit, key, policy, role)", "OpenBao is the test double (#93); walked on a real OpenBao 2.4.1 in CHK-M6-133r2-10")
-    notrun("CHK-M11-290", "§1.3 rsyslog receiver: install, configuration, rsyslogd -N1, s_client (4 blocks)",
+    notrun("CHK-M11-290", "§1.2 rsyslog receiver: install, configuration, rsyslogd -N1, s_client (4 blocks)",
            "the audit sink is the HTTPS sink double (#93), the runbook's preferred form; walked in CHK-M6-133r2-19..22")
 
     # §2 release check
@@ -542,12 +543,11 @@ def walk(tree: Path, runbook: Path, vals: dict[str, str], work: Path) -> None:  
 
     # the doubles need python3.12, which §3 installed; the §5 token check needs them
     rc, out = root("systemd-run --unit m6b-doubles -p WorkingDirectory=/opt/m6b /usr/bin/python3.12 -I /opt/m6b/doubles.py --dir /opt/m6b "
-                   "--cert /opt/m6b/doubles.crt --key /opt/m6b/doubles.key --transit-key bitscan-totp; sleep 2; systemctl is-active m6b-doubles; "
-                   "curl -s -o /dev/null -w 'sink %{http_code} ' -X POST https://audit.test:18300/probe -d '{}'; "
-                   "curl -s -o /dev/null -w 'bao %{http_code}' https://openbao.test:18200/v1/sys/mounts")
-    row("CHK-M6-050", "test doubles running (OpenBao double, HTTPS sink); both verified through the §1.2 system store (no --cacert)",
-        "active; sink 200; bao 403 (the role's policy denies sys/mounts)", out, "active" in out and "sink 200" in out and out.strip().endswith("bao 403"))
-    root("rm -f /opt/m6b/sink.jsonl /opt/m6b/vault.jsonl")
+                   "--cert /opt/m6b/doubles.crt --key /opt/m6b/doubles.key; sleep 2; systemctl is-active m6b-doubles; "
+                   "curl -s -o /dev/null -w 'sink %{http_code}' -X POST https://audit.test:18300/probe -d '{}'")
+    row("CHK-M6-050", "test double running (HTTPS sink), verified through the §1.2 system store (no --cacert)",
+        "active; sink 200", out, "active" in out and out.strip().endswith("sink 200"))
+    root("rm -f /opt/m6b/sink.jsonl")
 
     # §4 user and folders (REQ-291 set-up)
     rc, out = sh(sub(B["folders"]))
@@ -565,8 +565,7 @@ def walk(tree: Path, runbook: Path, vals: dict[str, str], work: Path) -> None:  
     rc2, m = root("find /etc/bitscan -printf '%u:%g %m %s %p\\n' | sort -k4")
     row("CHK-M6-047", "§5 files created empty with their mode before content", "rc 0; 0755 /etc/bitscan, 0700 secrets, 0600 x7 all size 0", f"rc {rc}; {m}",
         rc == 0 and m.count("root:root 600 0 ") == 7 and "root:root 700 " in m and "root:root 755 " in m)
-    env_text = ("BITSCAN_VAULT_ADDR=https://openbao.test:18200\nBITSCAN_TOTP_KEY_REF=bitscan-totp\n"
-                "BITSCAN_AUDIT_SINK=https://audit.test:18300/bitscan\n"
+    env_text = ("BITSCAN_AUDIT_SINK=https://audit.test:18300/bitscan\n"
                 f"BITSCAN_BITS_DIR={BITS_DIR}\n")
     stage("manager.env", env_text)
     rc, out = sudoedit("/etc/bitscan/manager.env", "manager.env")
@@ -578,40 +577,31 @@ def walk(tree: Path, runbook: Path, vals: dict[str, str], work: Path) -> None:  
     notrun("CHK-M6-047", "§5 database on another host (postgres-ca.pem, verify-full)", "the same-host path is walked (#97 variant)")
     rc, out = sh(sub(B["certcp"]))
     sh("rm -f manager.key")
-    notrun("CHK-M11-290", "§5 bao token create (on-host variant)", "OpenBao is the test double; the token is pasted with sudoedit as the preferred workstation path says (next row)")
-    stage("vault.token", vals["vault_token"] + "\n")
-    rc_t, out_t = sudoedit("/etc/bitscan/secrets/vault.token", "vault.token")
     rc3, m = root("find /etc/bitscan -printf '%u:%g %m %p\\n' | sort -k3; cmp /etc/bitscan/secrets/tls.crt /home/admin/rel/manager.crt && echo CRT-SAME; "
                   "test -e /home/admin/rel/manager.key && echo KEY-LEFT; true")
-    row("CHK-M6-047", "§5 cert, key (cp onto the 0600 files) and vault.token (sudoedit); working key deleted",
+    row("CHK-M6-047", "§5 cert and key (cp onto the 0600 files); working key deleted",
         "rc 0; every file still root:root 600; tls.crt equals manager.crt; no manager.key in the release folder",
-        f"rc {rc}/{rc_t}; {m}", rc == 0 and rc_t == 0 and m.count("root:root 600 ") == 7 and "CRT-SAME" in m and "KEY-LEFT" not in m)
+        f"rc {rc}; {m}", rc == 0 and m.count("root:root 600 ") == 7 and "CRT-SAME" in m and "KEY-LEFT" not in m)
     rc, envf = root("grep -v '^#' /etc/bitscan/manager.env")
     names = sorted(ln.split("=", 1)[0] for ln in envf.strip().split("\n") if "=" in ln)
-    row("CHK-M6-047", "§5 manager.env holds no secret and no *_FILE", "only BITSCAN_AUDIT_SINK, BITSCAN_BITS_DIR, BITSCAN_TOTP_KEY_REF, BITSCAN_VAULT_ADDR",
-        f"{names}", names == ["BITSCAN_AUDIT_SINK", "BITSCAN_BITS_DIR", "BITSCAN_TOTP_KEY_REF", "BITSCAN_VAULT_ADDR"]
+    row("CHK-M6-047", "§5 manager.env holds no secret and no *_FILE", "only BITSCAN_AUDIT_SINK and BITSCAN_BITS_DIR (no vault variable, no *_FILE)",
+        f"{names}", names == ["BITSCAN_AUDIT_SINK", "BITSCAN_BITS_DIR"]
         and not any(v in envf for v in vals.values()) and "_FILE" not in envf and "password" not in envf.lower())
-    sh("rm -f /home/admin/stage/*.dsn /home/admin/stage/vault.token")
-    rc, out = sh(sub(B["vault_check"]))
+    sh("rm -f /home/admin/stage/*.dsn")
+    # §5 data key: the block as written (the key never appears on the screen), then its own check
+    rc, out = sh(sub(B["datakey"]))
+    rc2, st = root("stat -c '%U:%G %a %s' /etc/bitscan/secrets/data.key; wc -l < /etc/bitscan/secrets/data.key; "
+                   "base64 -d /etc/bitscan/secrets/data.key | wc -c")
+    _, keytext = root("head -1 /etc/bitscan/secrets/data.key")
+    key_text = keytext.strip()
+    if re.fullmatch(r"[A-Za-z0-9+/]{43}=", key_text):
+        SECRET_VALUES.append(key_text)
     lines = [ln for ln in out.strip().split("\n") if ln and not ln.startswith("!!")]
-    codes = [ln for ln in lines if re.fullmatch(r"\d{3} \S+", ln)]
-    row("CHK-M11-290", "§5 OpenBao token check block (against the double, whose token acts as the §1.2 role's)",
-        "Yml0c2Nhbg==; 604800 True ['bitscan-manager']; five lines starting 403",
-        f"rc {rc}; {out}", rc == 0 and "Yml0c2Nhbg==" in lines and "604800 True ['bitscan-manager']" in lines
-        and len(codes) == 5 and all(c.startswith("403 ") for c in codes))
-    rc, out = sh(sub(B["renew"]))
-    rc2, st = root("systemctl show -p Result,ExecMainStatus bitscan-openbao-renew.service; systemctl is-enabled bitscan-openbao-renew.timer; "
-                   "grep -c '\"path\": \"/v1/auth/token/renew-self\", \"status\": 200' /opt/m6b/vault.jsonl; "
-                   "stat -c '%U:%G %a %n' /usr/local/sbin/bitscan-openbao-renew /etc/systemd/system/bitscan-openbao-renew.service /etc/systemd/system/bitscan-openbao-renew.timer")
-    _, jr = root("journalctl -u bitscan-openbao-renew --no-pager -o cat")
-    # the block's own output also holds list-timers, so its verify line is re-run alone
-    _, ver = root("systemd-analyze verify /etc/systemd/system/bitscan-openbao-renew.service /etc/systemd/system/bitscan-openbao-renew.timer 2>&1")
-    row("CHK-M11-290", "§5 renewal script, service and timer: verify prints nothing, the first renewal succeeds, timer enabled",
-        "rc 0; verify silent; Result=success, ExecMainStatus=0; enabled; a renew-self 200 at the double; script 755, units 644; the token not in the journal",
-        f"rc {rc}; {out[-500:]}; {st}; verify [{ver.strip()}]",
-        rc == 0 and "!! rc=" not in out and ver.strip() == "" and "Result=success" in st and "ExecMainStatus=0" in st and "\nenabled" in "\n" + st
-        and re.search(r"^[1-9]\d*$", st, re.M) is not None and "root:root 755 /usr/local/sbin/bitscan-openbao-renew" in st
-        and st.count("root:root 644 ") == 2 and vals["vault_token"] not in jr)
+    row("CHK-M12-020", "§5 data key block: generated into the empty file (not shown), `base64 -d | wc -c` prints 32",
+        "rc 0; the block prints only 32; data.key root:root 600, one line, decodes to 32 bytes",
+        f"rc {rc}; out {out.strip()!r}; {st}",
+        rc == 0 and "!! rc=" not in out and lines == ["32"] and key_text not in out
+        and st.split("\n")[0].startswith("root:root 600 ") and st.split("\n")[1:3] == ["1", "32"])
     rc, pin = sh(sub(B["pin"]))
     _, pin_ws = run(["bash", "-c", "openssl x509 -in \"$1\" -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1",
                      "pin", str(work / "ws-lab" / "manager.crt")])
@@ -678,6 +668,12 @@ def walk(tree: Path, runbook: Path, vals: dict[str, str], work: Path) -> None:  
     rc, out = api("admin", "--url", URL, "--ca", f"{REL}/manager-ca.pem", "--user", "alice", "--password-file", "/home/admin/stage/admin_pw", "--state", "/home/admin/stage/session.json")
     row("CHK-M6-051", "§10 sign in; TOTP Start + Confirm give a TOTP-verified session (API, not the browser)", "login 200 totp_enrolled false; confirm 200 totp_verified; /settings 200",
         f"rc {rc}; {out}", rc == 0)
+    # data key: the stored seed survives a restart (same key file) and a TOTP sign-in decrypts it
+    rc0, out0 = root("systemctl restart bitscan-manager; for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS --cacert /home/admin/rel/manager-ca.pem "
+                     f"{URL}/readyz && break; sleep 1; done")
+    rc, out = api("signin", "--url", URL, "--ca", f"{REL}/manager-ca.pem", "--user", "alice", "--password-file", "/home/admin/stage/admin_pw", "--state", "/home/admin/stage/session.json")
+    row("CHK-M12-021", "§10 restart the manager, then sign in with password and TOTP code (the seed was encrypted with the data key)",
+        "restart rc 0; login 200 totp_verified", f"restart rc {rc0}; {out0[-120:]}; signin rc {rc}; {out}", rc0 == 0 and rc == 0 and "login with a TOTP code: 200" in out)
     t0, sink = time.time(), ""
     while time.time() - t0 < 60:
         _, sink = root("cat /opt/m6b/sink.jsonl 2>/dev/null; true")
@@ -743,7 +739,7 @@ def walk(tree: Path, runbook: Path, vals: dict[str, str], work: Path) -> None:  
     expect_modes = ["root:root 755 /etc/bitscan", "root:root 700 /etc/bitscan/secrets", "root:root 600 /etc/bitscan/manager.env",
                     "root:root 755 /var/lib/bitscan", f"root:bitscan-manager 750 {BITS_DIR}",
                     f"bitscan-manager:bitscan-manager 750 {BITS_DIR}/uploaded", "bitscan-manager:bitscan-manager 700 /var/lib/bitscan/audit-queue"]
-    expect_modes += [f"root:root 600 /etc/bitscan/secrets/{f}" for f in ("app.dsn", "retention.dsn", "migrate.dsn", "tls.crt", "tls.key", "vault.token")]
+    expect_modes += [f"root:root 600 /etc/bitscan/secrets/{f}" for f in ("app.dsn", "retention.dsn", "migrate.dsn", "tls.crt", "tls.key", "data.key")]
     missing = [e for e in expect_modes if e not in out.split("\n")]
     row("CHK-M6-052", "§11 install check as written", "User=bitscan-manager active; four Cap 0, NoNewPrivs 1; modes of §4-§5; migrate.dsn Permission denied; cmp silent",
         out, "User=bitscan-manager" in out and "ActiveState=active" in out and len(caps) == 4 and all(v == "0000000000000000" for _, v in caps)

@@ -139,7 +139,7 @@ def test_user_row_repr_hides_secrets(conn: Conn) -> None:
     uid = new_user(conn)
     with conn.transaction():
         repo = UserRepo(conn)
-        repo.set_totp(uid, "vault:v1:CANARY-cipher", 5)
+        repo.set_totp(uid, "bitscan:v1:CANARY-cipher", 5)
         row = repo.get(uid)
     assert row is not None
     text = repr(row) + str(row)
@@ -155,7 +155,7 @@ def test_setters_change_one_row(conn: Conn) -> None:
         assert repo.set_role(uid, "admin") is True
         assert repo.set_disabled(uid, True) is True
         assert repo.set_password_hash(uid, "$argon2id$new") is True
-        assert repo.set_totp(uid, "vault:v1:x", 77) is True
+        assert repo.set_totp(uid, "bitscan:v1:x", 77) is True
         row = repo.get(uid)
         assert row is not None
         assert (row.role, row.disabled, row.password_hash) == (
@@ -163,7 +163,7 @@ def test_setters_change_one_row(conn: Conn) -> None:
             True,
             "$argon2id$new",
         )
-        assert (row.totp_secret_enc, row.totp_last_step) == ("vault:v1:x", 77)
+        assert (row.totp_secret_enc, row.totp_last_step) == ("bitscan:v1:x", 77)
         assert repo.clear_totp(uid) is True
         row = repo.get(uid)
         assert row is not None
@@ -420,7 +420,7 @@ def test_find_by_hash_reports_owner_state(conn: Conn) -> None:
         )
         users.set_role(uid, "admin")
         users.set_disabled(uid, True)
-        users.set_totp(uid, "vault:v1:y", 3)
+        users.set_totp(uid, "bitscan:v1:y", 3)
         owner = tokens.find_by_hash(digest)
     assert owner is not None
     assert (owner.kind, owner.role, owner.disabled, owner.totp_enrolled) == (

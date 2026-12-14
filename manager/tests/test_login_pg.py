@@ -10,7 +10,9 @@ L1088 (back-off 1 s doubling to 15 min, admins slowed never locked), L1089
 """
 
 import base64
+import io
 import json
+import logging
 import secrets
 import threading
 from collections.abc import Iterator
@@ -25,16 +27,23 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from pydantic import SecretStr
 
 from bitscan_manager.api.ratelimit import RateLimiter
+from bitscan_manager.api.request_log import configure_logging
 from bitscan_manager.app import create_app
 from bitscan_manager.auth import totp
 from bitscan_manager.auth.passwords import hash_password
 from bitscan_manager.auth.tokens import token_hash
-from bitscan_manager.auth.vault import VaultUnavailable
 from bitscan_manager.db.pool import AppDatabase
 from bitscan_manager.runtime import Runtime
 
 from .canary import new_canary, sweep
 from .conftest import PgServer
+from .data_key_support import (
+    OTHER_KEY_B64,
+    TEST_KEY_B64,
+    TEST_KEY_BYTES,
+    SwitchableCipher,
+    make_cipher,
+)
 from .test_db_pool_pg import PausableProxy
 
 pytestmark = pytest.mark.pg
@@ -63,19 +72,9 @@ class Gate:
         return None
 
 
-class Cipher:
-    """Stands in for the vault: 'enc:<hex>' ciphertext; can be switched off."""
-
-    def __init__(self) -> None:
-        self.down = False
-
-    def encrypt(self, seed: bytes) -> str:
-        return "enc:" + seed.hex()
-
-    def decrypt(self, ciphertext: str) -> bytes:
-        if self.down:
-            raise VaultUnavailable("vault unreachable: ConnectError")
-        return bytes.fromhex(ciphertext.removeprefix("enc:"))
+class Cipher(SwitchableCipher):
+    """The real data key cipher (fixed test key); `down` makes it raise
+    CipherUnavailable, as an undecryptable stored value does."""
 
 
 @dataclass
@@ -517,7 +516,7 @@ def test_no_secret_in_responses_or_logs(
 # ------------------------------------------------------------ CHK-M2-181
 
 
-def test_vault_down_is_503_for_totp_users_only(env: Env) -> None:
+def test_cipher_failure_is_503_for_totp_users_only(env: Env) -> None:
     seed = totp.new_seed()
     with_totp = env.user("admin", seed=seed)
     without = env.user("operator")
@@ -527,6 +526,77 @@ def test_vault_down_is_503_for_totp_users_only(env: Env) -> None:
     assert resp.json()["type"] == "about:blank"
     assert env.row(with_totp)["failed_logins"] == 0
     assert env.login(without, PW).status_code == 200
+
+
+# ------------------------------------------------------------ CHK-M12-018
+
+CAUSE_CASES = [
+    (
+        "pre-switch",
+        "vault:v1:QUJDREVGR0hJSktM",
+        "stored with OpenBao before the switch; reset this user's TOTP or replace "
+        "the kubeconfig",
+    ),
+    ("malformed", "this is not a stored value", "malformed ciphertext"),
+    ("wrong-key", None, "ciphertext does not match the data key"),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "stored", "cause"), CAUSE_CASES, ids=[c[0] for c in CAUSE_CASES]
+)
+def test_an_undecryptable_seed_logs_one_cause_line_and_leaks_nothing(
+    env: Env, case: str, stored: str | None, cause: str
+) -> None:
+    """TS §8.6 Data key (TASK-265 r2): sign-in answers the generic 503 and the
+    manager logs one WARNING `data key unavailable: <cause>` as a JSON line with
+    a request_id; the line and every other log line hold no key, seed,
+    ciphertext, user name, password or code."""
+    seed = totp.new_seed()
+    name = env.user("admin", seed=seed)
+    value = stored or make_cipher(OTHER_KEY_B64).encrypt(seed)
+    with env.conn() as c:
+        c.execute(
+            "UPDATE app_user SET totp_secret_enc = %s WHERE username = %s",
+            (value, name),
+        )
+    before = env.row(name)
+    out = io.StringIO()
+    root = logging.getLogger()
+    old_level, old_handlers = root.level, list(root.handlers)
+    configure_logging(out)
+    try:
+        code = code_for(seed, env.clock.at)
+        resp = env.login(name, PW, code)
+    finally:
+        root.handlers[:] = old_handlers
+        root.setLevel(old_level)
+    assert resp.status_code == 503
+    assert resp.json()["type"] == "about:blank"
+    assert resp.json()["detail"] == "The data key is unavailable."
+    assert env.row(name) == before  # nothing changed, no failed-login count
+    lines = [json.loads(ln) for ln in out.getvalue().splitlines() if ln.strip()]
+    warned = [ln for ln in lines if "data key unavailable" in ln["message"]]
+    assert len(warned) == 1, lines
+    line = warned[0]
+    assert line["level"] == "WARNING"
+    assert line["message"] == f"data key unavailable: {cause}"
+    assert line["request_id"] and line["agent_id"] is None and line["job_id"] is None
+    assert "exc_type" not in line and "stack" not in line
+    secrets_ = [
+        TEST_KEY_B64,
+        TEST_KEY_BYTES.hex(),
+        OTHER_KEY_B64,
+        seed.hex(),
+        base64.b32encode(seed).decode().rstrip("="),
+        base64.b64encode(seed).decode(),
+        value,
+        value.rpartition(":")[2],
+        name,
+        PW,
+        code,
+    ]
+    assert sweep(secrets_, out.getvalue(), resp) == [], case
 
 
 # ------------------------------------------------------------ CHK-M2-184

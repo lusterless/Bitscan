@@ -17,6 +17,14 @@ DEFAULT_BITS_DIR = "/var/lib/bitscan/bits"
 MAX_SECRET_FILE_BYTES = 64 * 1024
 
 
+# Variables of the removed OpenBao integration; ignored, but serve warns.
+LEFTOVER_VAULT_VARS = (
+    "BITSCAN_VAULT_ADDR",
+    "BITSCAN_TOTP_KEY_REF",
+    "BITSCAN_VAULT_TOKEN_FILE",
+)
+
+
 class ConfigError(Exception):
     """Names the variable and the problem only; never a value or file content."""
 
@@ -25,9 +33,7 @@ class ConfigError(Exception):
 class ServeConfig:
     db_dsn: SecretStr
     retention_dsn: SecretStr
-    vault_addr: str
-    totp_key_ref: str
-    vault_token: SecretStr
+    data_key: SecretStr
     tls_cert_file: Path
     tls_key_file: Path
     audit_sink: str
@@ -114,6 +120,18 @@ class _Loader:
                 f"{name}: DSN must set sslmode to require, verify-ca or verify-full"
             )
 
+    def data_key_file(self, name: str) -> SecretStr:
+        key = self.secret_file(name)
+        if key.get_secret_value():
+            # Imported here: auth.data_key imports ConfigError from this module.
+            from bitscan_manager.auth.data_key import parse_data_key
+
+            try:
+                parse_data_key(key)
+            except ConfigError as exc:  # names the variable only, never the key
+                self.errors.append(str(exc))
+        return key
+
     def readable_file(self, name: str) -> Path:
         value = self.required(name)
         path = Path(value)
@@ -160,11 +178,7 @@ def load_serve_config(environ: Mapping[str, str]) -> ServeConfig:
     loader = _Loader(environ)
     db_dsn = loader.dsn_file("BITSCAN_DB_DSN_FILE")
     retention_dsn = loader.dsn_file("BITSCAN_RETENTION_DSN_FILE")
-    # Vault address, key reference and audit sink stay opaque until #24 fixes
-    # the vault API and the sink wire format.
-    vault_addr = loader.required("BITSCAN_VAULT_ADDR")
-    totp_key_ref = loader.required("BITSCAN_TOTP_KEY_REF")
-    vault_token = loader.secret_file("BITSCAN_VAULT_TOKEN_FILE")
+    data_key = loader.data_key_file("BITSCAN_DATA_KEY_FILE")
     tls_cert_file = loader.readable_file("BITSCAN_TLS_CERT_FILE")
     tls_key_file = loader.readable_file("BITSCAN_TLS_KEY_FILE")
     audit_sink = loader.required("BITSCAN_AUDIT_SINK")
@@ -174,9 +188,7 @@ def load_serve_config(environ: Mapping[str, str]) -> ServeConfig:
     return ServeConfig(
         db_dsn=db_dsn,
         retention_dsn=retention_dsn,
-        vault_addr=vault_addr,
-        totp_key_ref=totp_key_ref,
-        vault_token=vault_token,
+        data_key=data_key,
         tls_cert_file=tls_cert_file,
         tls_key_file=tls_key_file,
         audit_sink=audit_sink,
@@ -185,6 +197,11 @@ def load_serve_config(environ: Mapping[str, str]) -> ServeConfig:
         bits_dir=bits_dir,
         uploads_dir=bits_dir / "uploaded",
     )
+
+
+def leftover_vault_vars(environ: Mapping[str, str]) -> list[str]:
+    """Names (never values) of the removed vault variables that are still set."""
+    return [name for name in LEFTOVER_VAULT_VARS if name in environ]
 
 
 def load_db_config(environ: Mapping[str, str]) -> DbConfig:

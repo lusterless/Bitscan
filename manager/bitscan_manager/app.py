@@ -1,4 +1,5 @@
 import json
+import logging
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -26,9 +27,11 @@ from bitscan_manager.api.user import PROBLEM_REF, build_user_router
 from bitscan_manager.api.webui import DEFAULT_WEBUI_DIR, WebUi
 from bitscan_manager.api.webui import build_router as build_webui_router
 from bitscan_manager.api.webui import load as load_webui
-from bitscan_manager.auth.vault import VaultUnavailable
+from bitscan_manager.auth.data_key import CipherUnavailable
 from bitscan_manager.db.pool import DatabaseUnavailable
 from bitscan_manager.runtime import Lifecycle, Runtime
+
+log = logging.getLogger(__name__)
 
 MIB: Final = 1_048_576  # "MB" in TS §6.3 means MiB (#57).
 
@@ -335,9 +338,11 @@ def create_app(
         app.state.runtime = runtime
         app.state.agent_windows = build_agent_windows(runtime.clock)
     problems.install(app)
-    # A database or vault outage is a 503, never a 500 or a failed check.
+    # A database or data key outage is a 503, never a 500 or a failed check.
     app.add_exception_handler(DatabaseUnavailable, _unavailable("database"))
-    app.add_exception_handler(VaultUnavailable, _unavailable("vault"))
+    app.add_exception_handler(
+        CipherUnavailable, _unavailable("data key", log_cause=True)
+    )
     app.include_router(health.router)  # outside /api/v1, no token (#5)
     # GET / and /assets/{name}: no token (#6 (f)), inside SecurityHeaders.
     ui = webui if webui is not None else load_webui(DEFAULT_WEBUI_DIR)
@@ -348,8 +353,15 @@ def create_app(
     return app
 
 
-def _unavailable(what: str) -> Callable[[Request, Exception], Awaitable[Response]]:
+def _unavailable(
+    what: str, *, log_cause: bool = False
+) -> Callable[[Request, Exception], Awaitable[Response]]:
     async def handler(request: Request, exc: Exception) -> Response:
+        if log_cause:
+            # The message names the cause only (CipherUnavailable); never the
+            # exception object, a traceback, a value or a name. The JSON
+            # formatter adds request_id, agent_id and job_id.
+            log.warning("%s unavailable: %s", what, exc)
         detail = f"The {what} is unavailable."
         return problems.problem_response(
             request, problems.Problem(503, ABOUT_BLANK, detail)

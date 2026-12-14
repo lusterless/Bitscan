@@ -286,7 +286,7 @@ def manager_up(r: Run) -> bool:
         f"docker rm -f {CT} >/dev/null 2>&1; docker commit {WALKED} m6-e2e-mgr:walked >/dev/null",
         f"docker stop {WALKED} >/dev/null",
         f"docker run -d --name {CT} --hostname bitscan-mgr --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock "
-        "--add-host bitscan-mgr.test:127.0.0.1 --add-host openbao.test:127.0.0.1 --add-host audit.test:127.0.0.1 "
+        "--add-host bitscan-mgr.test:127.0.0.1 --add-host audit.test:127.0.0.1 "
         "--memory 1500m -p 127.0.0.1:18443:8443 m6-e2e-mgr:walked >/dev/null",
     ]
     for c in cmds:
@@ -1488,7 +1488,7 @@ MGR_WS_EXCLUDE = {
     "/var/log/journal": "journald",
     "/var/lib/systemd": "systemd's own state",
     "/root /home/admin": "the harness (session files, tokens, scans, markers)",
-    "/opt/m6b": "the test doubles (fake OpenBao, the sink log)",
+    "/opt/m6b": "the test double (the audit sink log)",
     "/tmp /var/tmp": "temp files (the manager unit's /tmp is private)",
 }
 
@@ -1552,24 +1552,25 @@ def agent_write_sweep(r: Run, vm: str) -> bool:
 
 def manager_secret_canary(r: Run) -> bool:
     """F3 (reviewer, REQ-140 (7)): check_manager_host.sh's secret patterns over the whole manager journal
-    (every field) and the sink log: the 3 DB passwords, the admin password and the vault token the walk used
-    (one file each in its 0600 secrets folder), plus a line of the served tls.key and of the walk's own key.
+    (every field) and the sink log: the 3 DB passwords, the admin password the walk used (one file
+    each in its 0600 secrets folder), plus a line of the served tls.key, of the walk's own key and the
+    manager's data key (TS §8.6, REQ-293).
     The values reach a root-only pattern file through stdin, never a command line; blank lines are dropped
     (an empty -F pattern would match everything)."""
     r.sh(WSL + ["sh", "-c", "for f in /root/m6t/w4walk/secrets/*; do cat \"$f\"; echo; done | sed '/^$/d' | docker exec -i " + CT
                 + " bash -c 'umask 077; cat > /root/canary.pat'"])
     r.sh(WSL + ["sh", "-c", "awk 'NR==2' /root/m6t/w4walk/pki/manager.key | docker exec -i " + CT + " bash -c 'cat >> /root/canary.pat'"])
-    rc, out = r.mgr("awk 'NR==2' /etc/bitscan/secrets/tls.key >> /root/canary.pat; sed -i '/^$/d' /root/canary.pat; echo pat=$(grep -c . /root/canary.pat); "
+    rc, out = r.mgr("awk 'NR==2' /etc/bitscan/secrets/tls.key >> /root/canary.pat; head -1 /etc/bitscan/secrets/data.key >> /root/canary.pat; sed -i '/^$/d' /root/canary.pat; echo pat=$(grep -c . /root/canary.pat); "
                     "echo journal=$(journalctl --no-pager -o json | grep -cFf /root/canary.pat); "
                     "echo sink=$(grep -cFf /root/canary.pat /opt/m6b/sink.jsonl); echo sinklines=$(wc -l < /opt/m6b/sink.jsonl); "
-                    "echo ctl=$(grep -cFf /root/canary.pat /etc/bitscan/secrets/app.dsn /etc/bitscan/secrets/vault.token | grep -c ':[1-9]'); "
+                    "echo ctl=$(grep -cFf /root/canary.pat /etc/bitscan/secrets/app.dsn /etc/bitscan/secrets/data.key | grep -c ':[1-9]'); "
                     "rm -f /root/canary.pat")
     v = dict(re.findall(r"^(\w+)=(\d+)$", out, re.M))
     ok = v.get("pat") == "7" and v.get("journal") == "0" and v.get("sink") == "0" and v.get("ctl") == "2" and int(v.get("sinklines", "0")) > 0
     return r.row("CHK-M6-286-mgr-secrets", "mgr", None if r.dry else ok,
                  f"REQ-140 (7) manager journal (every field) / sink: lines matching a secret value {v.get('journal')} / {v.get('sink')} "
-                 f"(sink lines {v.get('sinklines')}); patterns {v.get('pat')} (3 DB passwords, admin password, vault token, 2 key lines); "
-                 f"control: the patterns match app.dsn and vault.token ({v.get('ctl')}/2)")
+                 f"(sink lines {v.get('sinklines')}); patterns {v.get('pat')} (3 DB passwords, admin password, 2 key lines, the data key); "
+                 f"control: the patterns match app.dsn and data.key ({v.get('ctl')}/2)")
 
 
 def manager_write_sweep(r: Run) -> bool:

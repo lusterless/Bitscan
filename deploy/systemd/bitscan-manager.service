@@ -11,9 +11,9 @@ LoadCredential=app_dsn:/etc/bitscan/secrets/app.dsn
 LoadCredential=retention_dsn:/etc/bitscan/secrets/retention.dsn
 LoadCredential=tls_cert:/etc/bitscan/secrets/tls.crt
 LoadCredential=tls_key:/etc/bitscan/secrets/tls.key
-LoadCredential=vault_token:/etc/bitscan/secrets/vault.token
+LoadCredential=data_key:/etc/bitscan/secrets/data.key
 Environment=BITSCAN_DB_DSN_FILE=%d/app_dsn
-Environment=BITSCAN_VAULT_TOKEN_FILE=%d/vault_token
+Environment=BITSCAN_DATA_KEY_FILE=%d/data_key
 Environment=BITSCAN_RETENTION_DSN_FILE=%d/retention_dsn
 Environment=BITSCAN_TLS_CERT_FILE=%d/tls_cert
 Environment=BITSCAN_TLS_KEY_FILE=%d/tls_key
