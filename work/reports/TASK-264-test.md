@@ -1,0 +1,35 @@
+# TASK-264 to TASK-269 TEST (data key replaces OpenBao): verdicts
+
+REQ-293, REQ-294, REQ-295. Spec: TS §8.6 "Data key", §8.7. Rows: [tests/m12/report.md](../../tests/m12/report.md) (plan: [tests/m12/test-plan.md](../../tests/m12/test-plan.md)). Run 2026-12-14, WSL2 + Docker, `CI=true`, `pytest -n 4`. Rigor: full for TASK-264 and -265 (auth), standard for the rest.
+
+## Verdicts
+
+| Task | Verdict | Evidence |
+| --- | --- | --- |
+| TASK-264 `auth/data_key.py`, `cryptography` and locks (REQ-293) | **PASS** | `test_data_key.py` 113/113; 13/13 planted mutants of `data_key.py` killed (two survived at first and led to two new tests); independent oracle `AESGCM`; lock installs with `--require-hashes` (CHK-M12-001 to -009, -032) |
+| TASK-265 config, serve, app, totp_enrol, vault removed (REQ-293, REQ-294) | **FAIL** (1 check) | CHK-M12-013: `test_clustermax_jobs_api_pg.py::test_kubeconfig_stored_under_another_key_is_503_and_changes_nothing` fails 0/1. Expected (TS §8.6: 503 and changes nothing): the `kubeconfig_fetch` row count unchanged and no `kubeconfig.fetch` audit entry; actual: 503, but count 1 -> 2 and the audit entry written, so the job's one fetch is consumed and a retry answers 409. Diagnosis: `api/agent/cluster_audit.py::_fetch` commits `insert_fetch` and the audit entry and calls `runtime.totp_cipher.decrypt` after the `with` block. Owner: impl-manager; ruling asked from `main` (the fetch-once rule of TS §3.8 may be the intent). Everything else of the task passes: start-up exit 2 naming the variable (unit and real `serve` subprocess), leftover `BITSCAN_VAULT_*` ignored with one names-only warning, 503 on sign-in, enrolment confirm and replacement, kubeconfig upload and replace with no state change, no key/seed/ciphertext/kubeconfig in logs, audit, responses (m2, m3, m5 flows 25/25), lifecycle without the cipher (85/85), frozen pins re-pinned. After the fix, re-run only that test, then `test_clustermax_jobs_api_pg.py` |
+| TASK-266 wording | **PASS** | `check_no_openbao.py` (65 allowed mentions, 0 findings, 3/3 plants red); ruff, `mypy --strict --config-file manager/pyproject.toml manager` clean; suite green |
+| TASK-267 unit and `bitscan-setup.sh` | **PASS** | unit identical to TS §8.7 (`check_units_verbatim.py`, and the installed units on the host); `test_setup_data_key.sh` 17/17 (3/3 plants red); `bash -n` OK; host checks 22/22 (only the manager unit loads `data_key`; no vault variable in the environment) |
+| TASK-268 `manager-install.md` | **PASS** | walked on a fresh systemd Ubuntu 24.04 container: 72/74 rows pass, 0 fail, 2 NOT RUN (rsyslog blocks, remote DB: pre-existing); data key block prints `32`, key file 0600 one line; restart then TOTP sign-in 200; runbook text, links, Bootstrap checks clean; wheel test 67/67 |
+| TASK-269 `manager-operations.md`, README | **PASS** with notes | §3 claim walked (`ops_walk.sh datakey`: wrong key -> sign-in 503, original key -> 200); §4 data key backup block as written (encrypted, decrypts to the key, no dump holds it); config archive excludes `data.key` (5 files); `check_no_openbao.py` allows exactly the one-time subsection, the README data key paragraph and the known-stale 0.6.0 Compatibility sentence. Not run: the one-time upgrade subsection (CHK-M12-050, needs a previous-release host; the walks never execute it, guarded in `ops_walk.sh`) |
+
+TEST tasks for TASK-264, -266, -267, -268, -269 can be completed. TASK-265 stays in progress until the fetch ruling and fix.
+
+## Re-test (2026-12-14, after the ruling and r2)
+
+The fetch ruling (decisions 2026-12-14 row 2) went to the implementation: the fetch **is** consumed and audited, no code change. The test was rewritten as `test_kubeconfig_that_cannot_be_decrypted_is_503_and_uses_up_the_fetch` (wrong-key, pre-switch, malformed; 503, one fetch row, one `kubeconfig.fetch` audit entry, one `data key unavailable: <cause>` WARNING, retry 409, no new fetch after Replace), per the reviewer's finding 265-1. TASK-265 r2 added the cause log line in `app.py::_unavailable` (`log.warning("%s unavailable: %s", what, exc)`, message string only), asserted in `test_login_pg.py` (level WARNING, exact cause, request_id set, no stack) and in the fetch test.
+
+**TASK-265 verdict: PASS.** Full manager suite re-run on a real Linux host (`k8s-worker01-node`, Ubuntu 22.04, `run-tests.sh`, logs `/root/bitscan-datakey-logs/`): **12,355/12,355 passed, 0 failed, 0 errors, coverage 98.27 %** on `services/`; also green there: the hashed runtime lock, ruff, `mypy --strict --config-file`, OpenAPI byte-identical, `check_units_verbatim.py all`, `bash -n`, `test_setup_data_key.sh` 17/17, `check_no_openbao.py` 0 findings, the three runbook/link checkers. The one FAIL on that host, `systemd-verify`, is a scratch-filter false red (host snapd line, 0777 copy modes, systemd 249 `%d` specifier warnings) — disposition in [tests/m12/report.md](../../tests/m12/report.md), CHK-M12-034; the binding CI gate (zero output, binaries installed) is unchanged and green.
+
+## Totals
+
+- `pytest manager/tests`: 12,350/12,351 passed, 1 failed (above), 0 skipped, coverage 98.27 % on `services/` (gate 85 %). The first full run was 12,345/12,351 (3 failed, 3 errors): the fetch test; a fixed-sleep timing flake in `test_cli_bits_pg.py` (passes alone, now a bounded poll, 1/1); and 4 tests that need the web UI build, which I built with the `node:24` image (gitignored output) and re-ran: 25/25.
+- `ruff check manager && ruff format --check manager`: clean. `mypy --strict --config-file manager/pyproject.toml manager`: clean. Note for `main`: the shorter `mypy --strict manager` from the root in CLAUDE.md reports 8 errors in untouched files (api/user/packages.py, agents.py, enrolment.py) because the pydantic plugin config is not loaded; CI uses `--config-file`.
+- Deploy: `check_no_openbao.py`, `check_runbook_text.py` (98 blocks), `check_md_links.py` (50 links), `check_runbook_bootstrap.py`, `check_units_verbatim.py` all OK; `test_manager_wheel.sh` 67/67; `check_manager_host.sh` 22/22; `test_setup_data_key.sh` 17/17.
+
+## Open points for `main` (no test asserts them)
+
+1. Logging the cause. Plan Verification step 7 says a TOTP sign-in on an old value answers 503 "with the 'stored with OpenBao' log line", but `app.py::_unavailable` logs nothing, so the cause messages of `CipherUnavailable` never reach the journal (0 lines in the real-host walk). Needs a ruling; suggested `log.warning("data key: %s", exc)` in the CipherUnavailable handler (cause text only).
+2. Base64url padding is unspecified; the implementation writes and accepts padded only. Extra `=` after a valid body also decrypts (harmless).
+3. `e2e/m6/ops_backup.py` rows for the second base backup, pruning and PITR already failed before this change (unreplaced `base-YYYYMMDDTHHMMSSZ` placeholders); out of scope here, listed as a follow-up.
+4. `manager-operations.md` line 43 (0.6.0 Compatibility): "encrypted with the vault key used for TOTP seeds" is stale for the next release (known, allow-listed by `check_no_openbao.py`; the allow-list entry fails once the sentence is rewritten, so the release step must remove it).
