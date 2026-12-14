@@ -1013,7 +1013,7 @@ CREATE TABLE kubeconfig (                -- uploaded cluster credentials for Clu
   description   VARCHAR(1000) NOT NULL DEFAULT '',
   cluster_name  VARCHAR(253) NOT NULL,   -- from the current context, shown in the UI
   server        VARCHAR(2048) NOT NULL,  -- API server URL of that cluster, shown in the UI
-  content_enc   TEXT NOT NULL,           -- the whole kubeconfig, encrypted with a vault key; never returned by the API
+  content_enc   TEXT NOT NULL,           -- the whole kubeconfig, encrypted with the manager's data key; never returned by the API
   created_by    BIGINT NOT NULL,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   replaced_at   TIMESTAMPTZ,
@@ -1113,7 +1113,7 @@ CREATE TABLE app_user (
   user_id         BIGSERIAL PRIMARY KEY,
   username        VARCHAR(64) NOT NULL UNIQUE,
   password_hash   TEXT NOT NULL,              -- Argon2id
-  totp_secret_enc TEXT,                       -- encrypted with a vault key; required for admins
+  totp_secret_enc TEXT,                       -- encrypted with the manager's data key; required for admins
   totp_last_step  BIGINT,                     -- last accepted TOTP time step; codes are single-use
   role            user_role NOT NULL DEFAULT 'viewer',
   disabled        BOOLEAN NOT NULL DEFAULT false,
@@ -1451,10 +1451,10 @@ Because `.bit` files run shell commands that can read every file on every endpoi
 | Install and supply chain | `.deb` published with its SHA-256 on a separate origin; debconf inputs (no secrets in shell history); reproducible builds; SBOM per release; hashed Python dependencies. A signed APT repository is deferred (§1.2). |
 | Root ClusterMAX run started by a scan | The scanner role (`cmax-helper`, §3.8) is on by default on every agent host (owner decisions 2026-11-15, 2026-11-23); one fixed command with only a target mode and allow-listed variables; only uid `bitscan` can connect; one audit at a time; 4 h limit; files deleted after each run; CPU, memory and I/O limits; only an admin with a TOTP session starts a ClusterMAX scan, only manually, and each one is audit-logged. **Accepted risk:** anyone who controls the manager, or holds an admin TOTP session, can make any agent host where the role is on (all hosts by default) run `cmax audit -vvv -y` as root, which changes the GPU vBoost setting, downloads an image, makes outbound HTTPS requests and, in cluster mode, starts jobs or privileged pods. A bug in ClusterMAX or its dependencies runs as root. |
 | Wrong host or target audits a whole cluster | The admin chooses the scanner host and target mode for each scan. **Accepted:** with `-y`, ClusterMAX's host role check is skipped. |
-| Uploaded cluster-admin kubeconfigs (owner decision 2026-11-23) | Upload, replace and delete only by an admin with a TOTP session; encrypted with a vault key; never returned by the API, logged or put in a job payload, result or file; credentials only inline (no `exec`, `auth-provider` or file paths); fetched once per job by the chosen scanner only, kept in a sealed memory file, never on disk or swap; every use audit-logged and alerted. **Accepted risks:** anyone who controls the manager, its database together with the vault, or holds an admin TOTP session, controls every uploaded cluster; root on the scanner host can read a kubeconfig while its audit runs. |
+| Uploaded cluster-admin kubeconfigs (owner decision 2026-11-23) | Upload, replace and delete only by an admin with a TOTP session; encrypted with the manager's data key (§8.6); never returned by the API, logged or put in a job payload, result or file; credentials only inline (no `exec`, `auth-provider` or file paths); fetched once per job by the chosen scanner only, kept in a sealed memory file, never on disk or swap; every use audit-logged and alerted. **Accepted risks:** anyone who controls the manager, its database together with the data key file, or holds an admin TOTP session, controls every uploaded cluster; root on the manager host, or a backup that holds both the database and the data key, decrypts every kubeconfig and TOTP seed; root on the scanner host can read a kubeconfig while its audit runs. |
 | ClusterMAX files | Redacted on the scanner before they leave it; only operator and admin download them; kept and deleted with their scan (§5.3). They hold host names, addresses and cluster details that redaction does not remove (accepted). |
 | Supply chain of the ClusterMAX collector | Pinned ClusterMAX commit and version, hash-pinned dependencies, recorded in the package (`/usr/share/doc/bitscan-agent/clustermax-SOURCE`); covered by the agent package's SHA-256; upgrades reviewed against the upstream diff |
-| Secrets in config | Manager secrets from a vault or root-only files (§8.6), never in the repo |
+| Secrets in config | Manager secrets from root-only files (§8.6, §8.7), never in the repo. The data key is backed up apart from the database backups; losing it means every user's TOTP is reset and every kubeconfig uploaded again |
 
 ### 8.2 Coding standards
 
@@ -1506,12 +1506,12 @@ Because `.bit` files run shell commands that can read every file on every endpoi
 | `BITSCAN_RETENTION_DSN_FILE` | set by the unit | yes | File holding the `bitscan_retention` DSN |
 | `BITSCAN_MIGRATE_DSN_FILE` | set by the migrate and maintain units | those units only | File holding the `bitscan_migrate` DSN; loaded only by those two units |
 | `BITSCAN_LISTEN` | `0.0.0.0:8443` | no | HTTPS listen address |
-| `BITSCAN_VAULT_ADDR` | — | yes | Vault or HSM address |
-| `BITSCAN_TOTP_KEY_REF` | — | yes | Vault reference of the key that encrypts TOTP seeds |
-| `BITSCAN_VAULT_TOKEN_FILE` | set by the unit (`%d/vault_token`) | yes | File holding the manager's vault token (or AppRole secret) |
+| `BITSCAN_DATA_KEY_FILE` | set by the unit (`%d/data_key`) | yes | File holding the manager's data key: 32 random bytes, base64, on the first line. It encrypts TOTP seeds and uploaded kubeconfigs (below) |
 | `BITSCAN_TLS_CERT_FILE`, `BITSCAN_TLS_KEY_FILE` | set by the unit | yes | Server certificate and key |
 | `BITSCAN_BITS_DIR` | `/var/lib/bitscan/bits` | no | Policy folder; uploads go to its `uploaded/` subfolder |
 | `BITSCAN_AUDIT_SINK` | — | yes | Syslog or HTTPS endpoint that receives every audit entry |
+
+**Data key** (owner decision 2026-12-14, replacing the vault). The manager encrypts TOTP seeds (`app_user.totp_secret_enc`) and uploaded kubeconfigs (`kubeconfig.content_enc`) itself with AES-256-GCM, using the key in `BITSCAN_DATA_KEY_FILE`. A stored value is `bitscan:v1:` followed by the base64url of the 96-bit random nonce, the ciphertext and the tag, with the additional authenticated data `bitscan-manager:v1`. Start-up fails (exit 2, naming the variable) if the file is missing or does not hold exactly 32 base64-encoded bytes. If a value cannot be decrypted (wrong key, damaged value, or a value stored before the switch), the request fails closed with 503, and nothing is stored, changed or returned. One exception: a kubeconfig fetch (§6.1) that fails this way still uses up the job's one allowed fetch and is audit-logged, so after the kubeconfig is replaced the scan must be queued again. Key rotation is not part of v1; the `v1` prefix leaves room for it. There is no migration from the vault: after the switch, an admin resets each user's TOTP and uploads each kubeconfig again. Back up the key file apart from the database backups.
 
 **Runtime settings** (`setting` table, `/settings`, admin with a TOTP session; every change audit-logged):
 
@@ -1563,9 +1563,9 @@ LoadCredential=app_dsn:/etc/bitscan/secrets/app.dsn
 LoadCredential=retention_dsn:/etc/bitscan/secrets/retention.dsn
 LoadCredential=tls_cert:/etc/bitscan/secrets/tls.crt
 LoadCredential=tls_key:/etc/bitscan/secrets/tls.key
-LoadCredential=vault_token:/etc/bitscan/secrets/vault.token
+LoadCredential=data_key:/etc/bitscan/secrets/data.key
 Environment=BITSCAN_DB_DSN_FILE=%d/app_dsn
-Environment=BITSCAN_VAULT_TOKEN_FILE=%d/vault_token
+Environment=BITSCAN_DATA_KEY_FILE=%d/data_key
 Environment=BITSCAN_RETENTION_DSN_FILE=%d/retention_dsn
 Environment=BITSCAN_TLS_CERT_FILE=%d/tls_cert
 Environment=BITSCAN_TLS_KEY_FILE=%d/tls_key
