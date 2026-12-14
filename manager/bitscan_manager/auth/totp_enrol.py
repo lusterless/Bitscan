@@ -4,7 +4,7 @@
 Two calls on POST /auth/totp/enrol. start() makes a new seed and keeps it in
 memory only, bound to the caller's session, for 10 minutes; replacing an
 existing seed first needs the current password and a current code. confirm()
-takes the pending seed, checks a code from it, stores it through the vault
+takes the pending seed, checks a code from it, stores it through the data key
 cipher and re-issues the session as TOTP-verified with the same expiry; every
 other session of the user ends. Nothing here logs the seed, the secret, the
 provisioning URI or a code.
@@ -16,9 +16,9 @@ from datetime import datetime, timedelta
 from typing import Final
 
 from bitscan_manager.auth import login, totp
+from bitscan_manager.auth.data_key import CipherUnavailable
 from bitscan_manager.auth.principal import Principal
 from bitscan_manager.auth.tokens import TokenKind, new_token, token_hash
-from bitscan_manager.auth.vault import VaultUnavailable
 from bitscan_manager.repositories.audit_log import PgAuditRepo
 from bitscan_manager.repositories.user_tokens import UserTokenRepo
 from bitscan_manager.repositories.users import UserRepo
@@ -141,7 +141,7 @@ def confirm(
         raise EnrolRefused  # the pending seed is discarded; start again
     try:
         ciphertext = runtime.totp_cipher.encrypt(taken.seed)
-    except VaultUnavailable:
+    except CipherUnavailable:
         pending.restore(principal.token_id, taken)  # the user may retry (#58)
         raise
     token = new_token(TokenKind.SESSION)

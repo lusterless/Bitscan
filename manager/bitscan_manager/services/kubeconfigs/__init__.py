@@ -5,7 +5,7 @@ An admin with a TOTP session uploads, replaces and deletes them. A kubeconfig
 is accepted only with its credentials inline: one context, one cluster with an
 https server, one user with a token or a client certificate and key as data.
 Anything that names a file, runs a program or turns TLS checks off is refused,
-so the scanner never needs the disk. The content is encrypted with the vault
+so the scanner never needs the disk. The content is encrypted with the data key
 before it reaches the database and is never returned, logged or audit-logged;
 the audit log records names, the cluster and the SHA-256 only. Every upload,
 replacement and deletion alerts.
@@ -148,7 +148,7 @@ def check(content: str) -> Checked:
     return Checked(cluster_name, server, hashlib.sha256(raw).hexdigest())
 
 
-class Cipher(Protocol):  # runtime.TotpCipher (the vault's Transit key)
+class Cipher(Protocol):  # runtime.TotpCipher (the local data key)
     def encrypt(self, seed: bytes) -> str: ...
 
 

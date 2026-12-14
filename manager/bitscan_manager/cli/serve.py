@@ -12,7 +12,7 @@ watcher, and the rebuild worker; #102 (d)), and on SIGTERM first stops the
 catalog (a bounded wait), then the scheduler (waiting for a running job, so
 none starts after the pools closed), closes the retention pool, then flushes
 the failed-check counts, stops the shipper (the queue stays on disk) and
-closes the vault client and the app pool. BITSCAN_MIGRATE_DSN_FILE is never
+closes the app pool. BITSCAN_MIGRATE_DSN_FILE is never
 read.
 """
 
@@ -36,8 +36,13 @@ from bitscan_manager.api import webui
 from bitscan_manager.api.ratelimit import FailedChecks, RateLimiter
 from bitscan_manager.api.request_log import configure_logging
 from bitscan_manager.app import create_app
-from bitscan_manager.auth.vault import VaultCipher
-from bitscan_manager.config import ConfigError, ServeConfig, load_serve_config
+from bitscan_manager.auth.data_key import DataKeyCipher
+from bitscan_manager.config import (
+    ConfigError,
+    ServeConfig,
+    leftover_vault_vars,
+    load_serve_config,
+)
 from bitscan_manager.db.pool import AppDatabase
 from bitscan_manager.repositories.audit_log import PgAuditRepo
 from bitscan_manager.runtime import Runtime, SystemClock
@@ -159,19 +164,13 @@ class ServeLifecycle:
         db: AppDatabase,
         shipper: Shipper,
         flusher: FailedCheckFlusher,
-        cipher: VaultCipher,
         tls: tuple[ssl.SSLContext, Path, Path],
         scheduler: SchedulerRunner | None = None,
         catalog: CatalogService | None = None,
         *,
         retention_db: AppDatabase | None = None,
     ) -> None:
-        self._db, self._shipper, self._flusher, self._cipher = (
-            db,
-            shipper,
-            flusher,
-            cipher,
-        )
+        self._db, self._shipper, self._flusher = db, shipper, flusher
         self._tls = tls
         self._scheduler = scheduler
         self._catalog = catalog
@@ -203,7 +202,6 @@ class ServeLifecycle:
             self._retention_db.close()  # only the scheduler uses it
         self._flusher.stop()
         self._shipper.stop()
-        self._cipher.close()
         self._db.close()
 
 
@@ -213,7 +211,7 @@ def build_runtime(config: ServeConfig, tls: ssl.SSLContext, queue_dir: Path) -> 
     transport = transport_from_url(config.audit_sink)  # plain transports refused
     queue = DiskQueue(queue_dir)
     shipper = Shipper(PgAuditTail(db), queue, transport, clock, DbOutageAudit(db))
-    cipher = VaultCipher(config.vault_addr, config.totp_key_ref, config.vault_token)
+    cipher = DataKeyCipher(config.data_key)
     limits = RateLimiter(clock)
     flusher = FailedCheckFlusher(limits, db, shipper)
     # Retention connects only as bitscan_retention, through its own pool
@@ -236,7 +234,6 @@ def build_runtime(config: ServeConfig, tls: ssl.SSLContext, queue_dir: Path) -> 
         db,
         shipper,
         flusher,
-        cipher,
         (tls, config.tls_cert_file, config.tls_key_file),
         scheduler,
         catalog,
@@ -263,6 +260,13 @@ class _Server(uvicorn.Server):
 
 def serve_main(environ: Mapping[str, str], *, queue_dir: Path = AUDIT_QUEUE_DIR) -> int:
     configure_logging()
+    leftover = leftover_vault_vars(environ)
+    if leftover:  # names only, never values
+        print(
+            f"serve: ignoring {', '.join(leftover)}; the vault was replaced by "
+            "BITSCAN_DATA_KEY_FILE",
+            file=sys.stderr,
+        )
     try:
         config = load_serve_config(environ)
     except ConfigError as exc:

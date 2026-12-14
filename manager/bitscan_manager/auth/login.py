@@ -6,8 +6,8 @@ An unknown or disabled user and an attempt during back-off cost one dummy
 Argon2id verification, like a wrong password. At most four verifications run
 at once, real and dummy alike, in arrival order. A failed password or TOTP
 code is counted in its own committed transaction (back-off 1 s doubling to
-15 min); an attempt during back-off is not. A vault failure is not a sign-in
-failure: VaultUnavailable propagates and the app answers 503 (#58).
+15 min); an attempt during back-off is not. A data key failure is not a sign-in
+failure: CipherUnavailable propagates and the app answers 503 (#58).
 """
 
 import threading

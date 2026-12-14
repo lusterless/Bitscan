@@ -27,7 +27,7 @@ Spec: TS §2.3 (tokens), §6.2 (auth rules and route table) and §8.1 (controls)
 ## Passwords, TOTP and login
 
 - Passwords: Argon2id, at least 12 characters. `POST /auth/password` needs the current password.
-- Admins must use TOTP. TOTP seeds are encrypted with the vault key (`BITSCAN_TOTP_KEY_REF`); each code is accepted once (`totp_last_step`).
+- Admins must use TOTP. TOTP seeds are encrypted with the manager's data key (`BITSCAN_DATA_KEY_FILE`, AES-256-GCM, `bitscan:v1:` values); each code is accepted once (`totp_last_step`).
 - Failed logins back off per account (1 s doubling to 15 min), plus the per-IP limit. Admins are never hard-locked. The response is the same whether or not the user exists.
 - **Decided** (`work/open-questions.md` #54 (a), owner-approved): the sign-in failures alert fires when an account reaches 5 consecutive failures, then at each further 5.
 - Every new user is offered TOTP enrolment at first sign-in; admins must complete it. An admin without TOTP gets a session that can call only `/auth/totp/enrol` and `/auth/logout`; after enrolling, re-issue the session as TOTP-verified.

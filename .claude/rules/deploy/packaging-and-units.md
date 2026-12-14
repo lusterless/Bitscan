@@ -52,7 +52,7 @@ Spec: TS §3.1 (agent package), §3.7 (agent units and the D-Bus policy), §8.6 
 
 ## Manager
 
-- `bitscan-manager.service` runs as `bitscan-manager`, one instance, HTTPS only on `BITSCAN_LISTEN`; `SIGHUP` reloads the TLS certificate. Configuration comes from `/etc/bitscan/manager.env` (`root:root`, 0600). Secrets come from `/etc/bitscan/secrets/` (`root:root`, 0700) via `LoadCredential=`, so each unit reads only what it loads; the manager loads `app_dsn`, `retention_dsn`, `tls_cert`, `tls_key` and `vault_token`, never `migrate_dsn`. `BITSCAN_*_FILE` variables point to `%d/<name>`.
+- `bitscan-manager.service` runs as `bitscan-manager`, one instance, HTTPS only on `BITSCAN_LISTEN`; `SIGHUP` reloads the TLS certificate. Configuration comes from `/etc/bitscan/manager.env` (`root:root`, 0600). Secrets come from `/etc/bitscan/secrets/` (`root:root`, 0700) via `LoadCredential=`, so each unit reads only what it loads; the manager loads `app_dsn`, `retention_dsn`, `tls_cert`, `tls_key` and `data_key`, never `migrate_dsn`. `BITSCAN_*_FILE` variables point to `%d/<name>`.
 - `bitscan-manager-migrate.service` and `bitscan-manager-maintain.service` (with its daily timer) run as `DynamicUser`, so the manager user can never read the migrate credential. They are the only units that load `migrate_dsn`. The migrate unit is ordered `Before=bitscan-manager.service`. The upgrade runbook starts it first (`systemctl start bitscan-manager-migrate`) (TS §8.7).
 - Upgrade order: run migrate, restart the manager, then roll out agents. The manager supports agents of its own version and the one before.
 - The server CLI runs as root (`sudo bitscan-manager …`) and reads its DSN from `/etc/bitscan/secrets/app.dsn`.

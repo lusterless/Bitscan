@@ -51,6 +51,62 @@ This runbook covers a manager installed with `manager-install.md`: the venv `/op
 
 - Pre-release agent builds (`X.Y.Z~preN-1`, for example `0.2.0~pre2-1`) are not supported by any manager; upgrade them to a release (`0.6.0-1`, `agent-install.md` section 6).
 
+### One-time: upgrading from a release that used OpenBao
+
+Releases up to 0.6.0 kept the TOTP seeds and the uploaded kubeconfigs encrypted with an OpenBao Transit key. This release encrypts them with a data key in `/etc/bitscan/secrets/data.key` instead (section 3), and OpenBao is no longer used. **Nothing is migrated.** After the switch, every user with TOTP enrols it again and every kubeconfig is uploaded again, because a value stored under OpenBao can't be decrypted: sign-in of a user with TOTP, and any use of such a kubeconfig, answer 503 until it is replaced. Do these steps once, in this order, as part of the upgrade above:
+
+1. Create the data key and check its size. Run this before step 2 of the upgrade:
+
+   ```sh
+   if sudo test -s /etc/bitscan/secrets/data.key; then
+       echo "data.key already exists; do not generate it again"
+   else
+       sudo install -o root -g root -m 0600 /dev/null /etc/bitscan/secrets/data.key
+       head -c 32 /dev/urandom | base64 | sudo tee /etc/bitscan/secrets/data.key >/dev/null
+   fi
+   sudo base64 -d /etc/bitscan/secrets/data.key | wc -c
+   ```
+
+   The last command must print `32`. If the first line printed `data.key already exists`, the file is kept as it is. Back the key up now, as section 3 describes.
+2. Remove `BITSCAN_VAULT_ADDR` and `BITSCAN_TOTP_KEY_REF` from `/etc/bitscan/manager.env` (`sudoedit /etc/bitscan/manager.env`). The third OpenBao variable, `BITSCAN_VAULT_TOKEN_FILE`, was set by the old unit file, which the next step replaces.
+3. Do steps 2 to 4 of the upgrade above: install the new wheel, install the new unit files (the new `bitscan-manager.service` loads `data.key`), migrate and start the manager. `curl` must print `{"status":"ok"}`.
+4. Reset your own TOTP, then sign in with your password and enrol TOTP again (**Start**, scan the QR code, enter a code, **Confirm**):
+
+   ```sh
+   sudo bitscan-manager users reset-totp alice
+   ```
+
+   Use your own user name instead of `alice`. Do this for every admin first: an admin without TOTP can't use the sensitive actions.
+5. Reset every other user who has TOTP. This lists them (on the database host); then run `reset-totp` for each, and tell them to enrol again at their next sign-in:
+
+   ```sh
+   sudo -u postgres psql -X -d bitscan -Atc "SELECT username FROM app_user WHERE totp_secret_enc IS NOT NULL ORDER BY username"
+   sudo bitscan-manager users reset-totp bob
+   ```
+
+6. Sign in as an admin with TOTP and upload every kubeconfig again: on **Kubeconfigs**, press **Replace** on each one and give it the same cluster-admin file. Until you do, the old stored value answers 503. A scan queued before its kubeconfig was replaced has already used its one fetch and fails, so queue it again after **Replace**.
+7. Remove the token renewal timer that `manager-install.md` of the earlier release created:
+
+   ```sh
+   sudo systemctl disable --now bitscan-openbao-renew.timer
+   sudo rm -f /usr/local/sbin/bitscan-openbao-renew /etc/systemd/system/bitscan-openbao-renew.service \
+       /etc/systemd/system/bitscan-openbao-renew.timer
+   sudo systemctl daemon-reload
+   ```
+
+8. Delete the old token file, then clean up OpenBao. Do this last: once the Transit key is deleted, nothing can read what it encrypted.
+
+   ```sh
+   sudo rm -f /etc/bitscan/secrets/vault.token
+   ```
+
+   As an OpenBao admin, revoke the manager's token (find its accessor with `bao list auth/token/accessors` and `bao token lookup -accessor <accessor>`, which shows the role `bitscan-manager`, then `bao token revoke -accessor <accessor>`). Then retire the Transit key, unless something else uses it:
+
+   ```sh
+   bao write transit/keys/bitscan-totp/config deletion_allowed=true
+   bao delete transit/keys/bitscan-totp
+   ```
+
 ## 2. Replace the TLS certificate
 
 The unit hands the certificate and key to the service as copies that systemd makes when the service starts. A restart makes fresh copies:
@@ -67,35 +123,23 @@ Agents pinned with `bitscan/manager_spki_sha256` accept the new certificate only
 
 To add the manager's IP addresses to its certificate, so agents can use `https://<ip>` as `manager_url`, follow [`manager-by-ip.md`](manager-by-ip.md).
 
-## 3. Replace the OpenBao token
+## 3. Back up and protect the data key
 
-The manager reads its OpenBao token when it starts, and `bitscan-openbao-renew.timer` keeps the token alive (`manager-install.md` section 5). Replace the token if it may have been exposed, or if it expired because renewal stopped. Until a valid token is in place, sign-in for users with TOTP answers 503.
+The manager encrypts every user's TOTP seed and every uploaded kubeconfig with one data key, read at start-up from `/etc/bitscan/secrets/data.key` (32 random bytes in base64, on the first line; `manager-install.md` section 5). The database holds only the encrypted values.
 
-1. Note the old token's accessor, which names the token for revocation but grants no access. This works only while the old token is still valid. If curl reports `error: 403` and the block prints `no accessor: the old token is no longer valid`, the token has already expired or been revoked, and there is nothing to revoke:
+- **Protect it.** The file is `root:root` with mode 0600, in the 0700 `secrets/` folder. The manager reads it as a unit credential, like its other secrets. Anyone who holds both the key and a copy of the database (for example a backup) can read every TOTP seed and kubeconfig.
+- **Back it up on its own**, offline and apart from every database dump and base backup, and never in the same archive as one. Encrypt the copy as in section 4. Back it up once when it is created: the key never changes.
+- **If it is lost**, or the file no longer matches the database (for example after restoring the database onto a manager with a different key), the stored values can't be decrypted. Sign-in of users with TOTP, and any use of an uploaded kubeconfig, answer 503. Recovery: restore the key from your backup. Decrypt the copy of section 4 (the example name is `bitscan-data-key-YYYY-MM-DD.gpg`; decrypting needs the backup private key) onto the file, restart the manager and check the size:
 
-   ```sh
-   bao_url="$(sudo sed -n 's/^BITSCAN_VAULT_ADDR=//p' /etc/bitscan/manager.env)"
-   sudo sed -n '1s/^/X-Vault-Token: /p' /etc/bitscan/secrets/vault.token |
-       curl -sS --fail -H @- --data '{}' "${bao_url%/}/v1/auth/token/renew-self" |
-       python3.12 -I -c 'import json, sys; d = sys.stdin.read(); print(json.loads(d)["auth"]["accessor"] if d else "no accessor: the old token is no longer valid")'
-   ```
+  ```sh
+  sudo install -o root -g root -m 0600 /dev/null /etc/bitscan/secrets/data.key
+  sudo gpg --decrypt bitscan-data-key-YYYY-MM-DD.gpg | sudo tee /etc/bitscan/secrets/data.key >/dev/null
+  sudo systemctl restart bitscan-manager
+  sudo base64 -d /etc/bitscan/secrets/data.key | wc -c
+  ```
 
-   If the old token may have been exposed, revoke it now (step 4) rather than after the new token is in place.
-2. As an OpenBao admin, create the new token from the same role and write it over the old one, as in `manager-install.md` section 5 (or paste it with `sudoedit /etc/bitscan/secrets/vault.token`):
-
-   ```sh
-   bao token create -role=bitscan-manager -policy=bitscan-manager -no-default-policy \
-       -display-name=bitscan-manager -field=token | sudo tee /etc/bitscan/secrets/vault.token >/dev/null
-   ```
-
-3. Run the token check of `manager-install.md` section 5, then restart the manager and renew once, so both use the new token:
-
-   ```sh
-   sudo systemctl restart bitscan-manager
-   sudo systemctl start bitscan-openbao-renew.service
-   ```
-
-4. Revoke the old token as an OpenBao admin: `bao token revoke -accessor <accessor>`, with the accessor from step 1.
+  The last command must print `32`. Without a backup, every user's TOTP must be reset (`sudo bitscan-manager users reset-totp <user>`, then each user enrols again) and every kubeconfig uploaded again.
+- **There is no key rotation in v1.** Don't replace `data.key` on a running manager: a new key can't decrypt what the old one encrypted, so it has the same effect as losing the key.
 
 ## 4. Backups
 
@@ -181,12 +225,20 @@ Use the file name that `grep` printed, without its folder. Prune the off-host co
    `psql` prints the value it set, and the next audit entry gets the id after it. If `state.json` doesn't exist, the shipper starts again from the beginning, so the block skips the change.
 5. Delete `bitscan-recovery.conf`, start `bitscan-manager` and `bitscan-manager-maintain.timer`, and check `/readyz` as in section 1. Take a new base backup at once: recovery starts a new WAL timeline. Delete `main.before-pitr` (it holds the same secrets) once you no longer need it.
 
-**Configuration and secrets** are not in the database dump. Back them up separately, also encrypted:
+**Configuration and secrets** are not in the database dump. Back them up separately, also encrypted. Leave the data key out of this archive; it has its own backup below:
 
 ```sh
-sudo tar -C /etc/bitscan -cf - manager.env secrets |
+sudo tar -C /etc/bitscan --exclude=secrets/data.key -cf - manager.env secrets |
     sudo gpg --encrypt --recipient backup@example.org --output "/var/backups/bitscan/etc-$(date -u +%F).tar.gpg"
 ```
+
+**The data key** (section 3) is backed up apart from the database dumps, the base backups and the archive above. Encrypt it to the backup public key and store the copy offline, in a place that no database backup shares:
+
+```sh
+sudo gpg --encrypt --recipient backup@example.org --output "bitscan-data-key-$(date -u +%F).gpg" /etc/bitscan/secrets/data.key
+```
+
+Move the `.gpg` file to that place, and delete it from the host. A restored database is useful for TOTP seeds and kubeconfigs only together with this key; the restore test below doesn't need it, because it checks only the schema.
 
 **Monthly restore test** into a scratch database on the same server:
 
@@ -239,17 +291,15 @@ If it prints `not drained`, start the manager (`sudo systemctl start bitscan-man
 Then disable and remove the service:
 
 ```sh
-sudo systemctl disable --now bitscan-manager.service bitscan-manager-maintain.timer bitscan-openbao-renew.timer
+sudo systemctl disable --now bitscan-manager.service bitscan-manager-maintain.timer
 sudo rm -f /etc/systemd/system/bitscan-manager.service /etc/systemd/system/bitscan-manager-migrate.service \
-    /etc/systemd/system/bitscan-manager-maintain.service /etc/systemd/system/bitscan-manager-maintain.timer \
-    /etc/systemd/system/bitscan-openbao-renew.service /etc/systemd/system/bitscan-openbao-renew.timer \
-    /usr/local/sbin/bitscan-openbao-renew
+    /etc/systemd/system/bitscan-manager-maintain.service /etc/systemd/system/bitscan-manager-maintain.timer
 sudo systemctl daemon-reload
 sudo rm -f /usr/bin/bitscan-manager
 sudo rm -rf /opt/bitscan-manager
 ```
 
-The database, `/etc/bitscan/manager.env`, `/etc/bitscan/secrets/` and `/var/lib/bitscan/` stay until you decide to destroy them; keep the backups as your retention rules require. Destroy the data only after the drain check above printed `OK`. Then revoke the manager's OpenBao token, and if you decide to destroy the data:
+The database, `/etc/bitscan/manager.env`, `/etc/bitscan/secrets/` and `/var/lib/bitscan/` stay until you decide to destroy them; keep the backups as your retention rules require. Destroy the data only after the drain check above printed `OK`. If you decide to destroy the data:
 
 ```sh
 sudo -u postgres dropdb bitscan
@@ -257,6 +307,8 @@ sudo -u postgres psql -X -c 'DROP ROLE bitscan_app' -c 'DROP ROLE bitscan_retent
 sudo rm -rf /etc/bitscan/secrets /etc/bitscan/manager.env /var/lib/bitscan
 sudo deluser --system bitscan-manager
 ```
+
+This deletes `data.key`. Destroy the offline copies of the data key (section 3) when you destroy the database backups, so no backup can be read again.
 
 Remove the Bitscan lines from `pg_hba.conf` as well. On a host that also runs the agent, keep `/etc/bitscan` itself: it holds the agent's `agent.yaml`.
 

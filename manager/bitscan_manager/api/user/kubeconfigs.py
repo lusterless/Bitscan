@@ -3,8 +3,8 @@
 Listing is admin. Upload, replace and delete are sensitive: they need an admin
 TOTP-verified session, refuse API tokens and are refused during a long
 audit-sink outage. No response ever holds the content or its ciphertext; a
-refusal names the broken rule only. The content is encrypted with the vault
-before the transaction starts, so a vault outage (503) changes nothing.
+refusal names the broken rule only. The content is encrypted with the data key
+before the transaction starts, so a data key failure (503) changes nothing.
 """
 
 from collections.abc import Iterator
