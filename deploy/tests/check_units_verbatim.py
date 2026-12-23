@@ -26,10 +26,10 @@ SPEC = Path("docs/spec/Technical_Specification.md")
 # moved down 2 lines with the runner unit change, decisions 2026-11-03)
 AGENT: dict[str, tuple[int, int]] = {
     "bitscan-runner.socket": (297, 310),
-    "bitscan-runner.service": (316, 382),
-    "bitscan-agent.service": (388, 427),
-    "bitscan-capread.socket": (456, 468),
-    "bitscan-capread.service": (470, 502),
+    "bitscan-runner.service": (316, 387),
+    "bitscan-agent.service": (393, 432),
+    "bitscan-capread.socket": (461, 473),
+    "bitscan-capread.service": (475, 507),
 }
 # The manager blocks moved down 3 lines with the TS §5.2 index lines (68d3881,
 # TASK-261, 2026-11-11; before: 1354, 1407, 1441, 1471), then 7 more with the
@@ -44,22 +44,24 @@ AGENT: dict[str, tuple[int, int]] = {
 # blocks down 8 lines (before: 558, 574) and the manager blocks 76 (before:
 # 1476, 1529, 1563, 1593).
 MANAGER: dict[str, tuple[int, int]] = {
-    "bitscan-manager.service": (1552, 1601),
-    "bitscan-manager-migrate.service": (1605, 1635),
-    "bitscan-manager-maintain.service": (1639, 1667),
-    "bitscan-manager-maintain.timer": (1669, 1680),
+    "bitscan-manager.service": (1557, 1606),
+    "bitscan-manager-migrate.service": (1610, 1640),
+    "bitscan-manager-maintain.service": (1644, 1672),
+    "bitscan-manager-maintain.timer": (1674, 1685),
 }
 # The ClusterMAX collector units (TS §3.8), shipped in bitscan-agent since the
 # (2026-11-18: §3 blocks after the runner unit moved down 9 lines and the manager
 # blocks 11 with the runner sandbox change, TS §3.7, §8.1.)
+# (2026-12-23: every block after the runner unit moved down 5 more lines with the
+# read-only mounts, TS §3.7.)
 # owner decision of 2026-11-15; their files are in collector/systemd/.
 CMAX: dict[str, tuple[int, int]] = {
-    "cmax-helper.socket": (566, 580),
-    "cmax-helper.service": (582, 603),
+    "cmax-helper.socket": (571, 585),
+    "cmax-helper.service": (587, 608),
 }
-# D-Bus policy (TS §3.7): ```xml fence at L431, closing fence at L450
+# D-Bus policy (TS §3.7): ```xml fence at L436, closing fence at L455
 DBUS: dict[str, tuple[int, int]] = {
-    "bitscan-runner.conf": (431, 450),
+    "bitscan-runner.conf": (436, 455),
 }
 
 # Recorded deviations from the verbatim TS blocks: file name -> (the spec line

@@ -160,7 +160,7 @@ func TestDelegatedSpawn(t *testing.T) {
 		}
 		checks := map[string]string{
 			"LS":   "0",
-			"ENV":  "PATH=/usr/sbin:/usr/bin:/sbin:/bin|",
+			"ENV":  "PATH=/usr/sbin:/usr/bin:/sbin:/bin|GOMAXPROCS=2|",
 			"FD0":  "/dev/null",
 			"MODE": "700",
 			"ARGV": "/bin/sh|-c|" + exe + "|",
