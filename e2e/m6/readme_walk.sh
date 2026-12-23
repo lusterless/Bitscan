@@ -14,7 +14,7 @@ res() { if [ "$2" = 0 ]; then pass=$((pass + 1)); s=PASS; else fail=$((fail + 1)
 x() { docker exec -i "$CT" bash -c "$1" 2>&1; }
 adm() { docker exec -i -u admin -w /home/admin "$CT" bash -c "$1" 2>&1; }
 a() { docker exec -i "$AG" bash -c "$1" 2>&1; }
-RM="$TREE/README.md"
+RM="$TREE/docs/REFERENCE.md"
 cmd=$(awk '/^\*\*Verifying downloads\.\*\*/{f=1} f && /^```sh$/{b=1; next} b && /^```$/{exit} b' "$RM")
 
 # "Release files" list vs the release folder

@@ -53,7 +53,7 @@ if sys.platform == "win32":  # serve, signals and openssl: Linux only
     pytest.skip("not run: Linux only (serve)", allow_module_level=True)
 
 ROOT = Path(__file__).resolve().parents[2]
-README = ROOT / "README.md"
+README = ROOT / "docs" / "REFERENCE.md"
 BUILD = ROOT / "manager" / "bitscan_manager" / "webui"
 FIX = loader.FIXTURES
 V1 = "/api/v1"
