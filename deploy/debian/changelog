@@ -2,7 +2,9 @@ bitscan-agent (0.7.0-1) unstable; urgency=medium
 
   * Release 0.7.0 of the Bitscan agent, with manager 0.7.0. The agent code
     is unchanged from 0.6.0.
-  * The manager encrypts stored secrets with its own data key.
+  * The manager encrypts stored secrets with its own data key. Upgrading
+    from 0.6.0 means every TOTP user enrols again and every kubeconfig is
+    uploaded again (manager-operations.md section 1).
   * Supported with manager 0.7.0 and manager 0.6.0. Manager 0.7.0 supports
     agents 0.7.0-1 and 0.6.0-1; upgrade 0.5.7-1 hosts first.
 

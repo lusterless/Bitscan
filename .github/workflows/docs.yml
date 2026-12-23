@@ -34,11 +34,11 @@ jobs:
 
       - name: Runbook and README text
         run: |
-          /usr/bin/python3 -I deploy/tests/check_runbook_text.py README.md deploy/runbooks/*.md
+          /usr/bin/python3 -I deploy/tests/check_runbook_text.py README.md docs/REFERENCE.md deploy/runbooks/*.md
 
       - name: Relative links in Markdown
         run: |
-          /usr/bin/python3 -I deploy/tests/check_md_links.py README.md deploy/runbooks/*.md
+          /usr/bin/python3 -I deploy/tests/check_md_links.py README.md docs/REFERENCE.md deploy/runbooks/*.md
 
       - name: release.yml guards
         run: /usr/bin/python3 -I deploy/tests/check_release_workflow.py
