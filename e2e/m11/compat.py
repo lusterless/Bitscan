@@ -60,6 +60,10 @@ MANAGER_FILES = ("bitscan-manager.service", "bitscan-manager-migrate.service", "
                  "bitscan-manager-maintain.timer")
 PREV_DEB = "bitscan-agent_0.6.0-1_amd64.deb"
 PREV_VERSION = "0.6.0-1"
+# Manager 0.6.0 does not start without an OpenBao server, which no walk sets up
+# any more (TS §8.6 "Data key"). Its phases are NOT RUN with this reason (owner,
+# 2026-12-24); they run again once PREV_VERSION moves on.
+OPENBAO_MANAGERS = ("0.6.0-1",)
 
 EXPECTED = {
     "a": [("CHK-M11-304", "runner")] + [("CHK-M11-305", f"agentPrev:{s}") for s in ("enrol", "approve", "heartbeat", "inventory")]
@@ -400,6 +404,10 @@ def main() -> int:
         if not precheck(a, sums):
             for c, h in EXPECTED[a.phase][1:]:
                 n.notrun(c, h, "chain", "the pre-check failed (CHK-M11-304)")
+            return n.report(a.expect_red)
+        if a.phase in ("b", "upgrade") and PREV_VERSION in OPENBAO_MANAGERS:
+            for c, h in EXPECTED[a.phase][1:]:
+                n.notrun(c, h, "chain", f"manager {PREV_VERSION} needs OpenBao, which the walk no longer sets up (owner waiver 2026-12-24)")
             return n.report(a.expect_red)
         rel = rel_prev(a, sums) if a.phase in ("b", "upgrade") else a.rel
         api = manager_up(a, rel)

@@ -49,6 +49,7 @@ ALLOW: list[tuple[str, str | None, str]] = [
     ("deploy/tests/test_setup_data_key.sh", None, "asserts the setup script has no openbao mode"),
     ("e2e/m6/manager_walk.py", r"OpenBao|vault variable", "walk text saying there is none"),
     ("e2e/m6/doubles.py", r"OpenBao", "the removed double"),
+    ("e2e/m11/compat.py", r"OPENBAO_MANAGERS|OpenBao", "manager 0.6.0 phases are NOT RUN"),
 ]
 SUBSECTION = (OPS, "### One-time: upgrading from a release that used OpenBao", "## 2. ")
 

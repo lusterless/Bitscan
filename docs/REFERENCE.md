@@ -736,7 +736,7 @@ The workflow `.github/workflows/e2e.yml` runs every night at 01:40 UTC and can a
 **Compatibility:** two more runs, in parallel, each on its own runner with its own guest and manager host:
 
 - `compat-a`: this manager with the previous release's agent (0.6.0);
-- `compat-b`: this agent with the previous release's manager (0.6.0).
+- `compat-b`: this agent with the previous release's manager (0.6.0). Its rows are NOT RUN for now, because manager 0.6.0 needs OpenBao, which the test no longer sets up. It runs again once the previous release is 0.7.0.
 
 **Report and result:**
 - Each step is one row per host, PASS, FAIL or NOT RUN with its reason.
