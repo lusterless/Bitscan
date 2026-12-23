@@ -20,6 +20,9 @@ const (
 	pathEnv  = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 	tmpRoot  = "/tmp"
 	niceness = 10
+	// A Go program (docker, ctr) otherwise starts threads by the host's CPU
+	// count and hits the unit's task limit on large hosts (TS §3.5).
+	gomaxprocs = "GOMAXPROCS=2"
 	// ioprio_set(2): IOPRIO_WHO_PROCESS, class idle (ionice -c3).
 	ioprioWhoProcess = 1
 	ioprioIdle       = 3 << 13
@@ -59,7 +62,7 @@ func (s *Spawned) Wait() (syscall.WaitStatus, error) {
 }
 
 // Spawn starts /bin/sh -c execute born in p's cgroup, with exactly the PATH
-// variable, stdin /dev/null, stdout and stderr pipes and no other
+// and GOMAXPROCS variables, stdin /dev/null, stdout and stderr pipes and no other
 // descriptor, a fresh 0700 working directory p-<random> inside its job's
 // temp directory jobDir in the private /tmp (no TMPDIR; TS §3.7), niceness
 // 10 and I/O class idle. No Pdeathsig: it would fire when the start thread
@@ -97,7 +100,7 @@ func Spawn(p *Plugin, jobDir, execute string, now func() time.Time) (*Spawned, e
 	cmd := &exec.Cmd{
 		Path:   shell,
 		Args:   []string{shell, "-c", execute},
-		Env:    []string{pathEnv},
+		Env:    []string{pathEnv, gomaxprocs},
 		Dir:    dir,
 		Stdin:  devnull,
 		Stdout: outW,

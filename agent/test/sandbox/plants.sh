@@ -35,7 +35,7 @@ PLANTS='
 388|CHK-M10-207|D-Bus policy also allows StartUnit
 389|CHK-M10-204|runner unit without its InaccessiblePaths= lines
 390|CHK-M10-203|runner unit without NoExecPaths=
-394|CHK-M10-201|runner unit without ReadOnlyPaths=/dev/shm (2026-11-03 fix)
+394|CHK-M10-201|runner unit without ReadOnlyPaths=/dev/shm /run (2026-11-03 and 2026-12-23 fixes)
 395|CHK-M10-203|runner unit with NoExecPaths=/ only (2026-11-03 fix undone)
 391|CHK-M10-212|runner keeps running plugins after the agent closes the connection
 '
@@ -107,14 +107,14 @@ case "$ID" in
 388) rep deploy/dbus/bitscan-runner.conf '    <allow send_destination="org.freedesktop.systemd1" send_interface="org.freedesktop.systemd1.Manager" send_member="GetUnitByPID"/>' '    <allow send_destination="org.freedesktop.systemd1" send_interface="org.freedesktop.systemd1.Manager" send_member="GetUnitByPID"/>
     <allow send_destination="org.freedesktop.systemd1" send_interface="org.freedesktop.systemd1.Manager" send_member="StartUnit"/>' ;;
 389)
-	rep deploy/systemd/bitscan-runner.service 'InaccessiblePaths=-/run/docker.sock -/var/run/docker.sock -/run/containerd -/run/snapd.socket -/run/snapd-snap.socket
+	rep deploy/systemd/bitscan-runner.service 'InaccessiblePaths=-/run/snapd.socket -/run/snapd-snap.socket
 ' ''
 	rep deploy/systemd/bitscan-runner.service 'InaccessiblePaths=-/run/systemd/journal/socket -/run/systemd/journal/stdout -/run/systemd/journal/syslog -/run/systemd/journal/dev-log
 ' ''
 	;;
 390) rep deploy/systemd/bitscan-runner.service 'NoExecPaths=/ /tmp /var/tmp
 ' '' ;;
-394) rep deploy/systemd/bitscan-runner.service 'ReadOnlyPaths=/dev/shm
+394) rep deploy/systemd/bitscan-runner.service 'ReadOnlyPaths=/dev/shm /run
 ' '' ;;
 395) rep deploy/systemd/bitscan-runner.service 'NoExecPaths=/ /tmp /var/tmp
 ' 'NoExecPaths=/

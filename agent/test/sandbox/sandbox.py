@@ -46,13 +46,16 @@ SOCK = "/run/bitscan/runner.sock"
 CAPSOCK = "/run/bitscan/capread.sock"
 AGENT_ID_FILE = "/var/lib/bitscan-agent/agent_id"
 MARK_SOCK = "/run/bs-sbx-open.sock"
-PATH_ENV = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+PLUGIN_ENV = "PATH=/usr/sbin:/usr/bin:/sbin:/bin|GOMAXPROCS=2|"
 RUNNER_UNIT = "bitscan-runner.service"
 DROPIN_DIR = "/run/systemd/system/bitscan-runner.service.d"
-BLOCKED = [
+# Reachable since the owner decision of 2026-11-18 (TS §3.7, §8.1).
+REACHABLE = [
     "/run/docker.sock",
     "/var/run/docker.sock",
     "/run/containerd/containerd.sock",
+]
+BLOCKED = [
     "/run/snapd.socket",
     "/run/snapd-snap.socket",
     "/run/systemd/journal/socket",
@@ -408,7 +411,7 @@ def r200(ctx: Ctx) -> tuple[str, str]:
 
 @row("CHK-M10-201", "a plugin cannot write outside its private /tmp and /var/tmp")
 def r201(ctx: Ctx) -> tuple[str, str]:
-    dirs = ["/etc", "/var/lib", "/home", "/root", "/run", "/usr/local", "/dev/shm", "/tmp", "/var/tmp"]
+    dirs = ["/etc", "/var/lib", "/home", "/root", "/run", "/usr", "/usr/bin", "/usr/local", "/opt", "/boot", "/dev", "/dev/shm", "/tmp", "/var/tmp"]
     lines = []
     for d in dirs:
         lines.append('if (echo x > %s/.bs-sbx-w) 2>/dev/null; then echo "W%s=yes"; else echo "W%s=no"; fi' % (d, d, d))
@@ -420,7 +423,7 @@ def r201(ctx: Ctx) -> tuple[str, str]:
     res = run_job(ctx, [plugin("; ".join(lines))])
     d = kv(res["results"][0])
     checks = [("job done", ok_job(res, 1))]
-    for x in ["/etc", "/var/lib", "/home", "/root", "/run", "/usr/local", "/dev/shm", "/sys", "/proc/sys"]:
+    for x in ["/etc", "/var/lib", "/home", "/root", "/run", "/usr", "/usr/bin", "/usr/local", "/opt", "/boot", "/dev", "/dev/shm", "/sys", "/proc/sys"]:
         checks.append(("%s refused" % x, d.get("W" + x) == "no"))
     for x in ["/tmp", "/var/tmp"]:
         checks.append(("%s writable" % x, d.get("W" + x) == "yes"))
@@ -473,7 +476,7 @@ def r203(ctx: Ctx) -> tuple[str, str]:
                     ("/usr/bin/true %s" % d.get("USR"), d.get("USR") == "0")])
 
 
-@row("CHK-M10-204", "blocked sockets (Docker, containerd, snapd, journald) unreachable; an open test socket is reachable")
+@row("CHK-M10-204", "blocked sockets (snapd, journald) unreachable; Docker and containerd (owner decision 2026-11-18) and an open test socket are reachable")
 def r204(ctx: Ctx) -> tuple[str, str]:
     code = (
         "import socket,errno,os,stat\n"
@@ -484,13 +487,15 @@ def r204(ctx: Ctx) -> tuple[str, str]:
         "  except OSError as e:\n    print('C'+p+'='+errno.errorcode.get(e.errno or 0,'timeout')+' mode='+m)\n"
         "  try:\n    d=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);d.connect(p);print('D'+p+'=open')\n"
         "  except OSError as e:\n    print('D'+p+'='+errno.errorcode.get(e.errno or 0,'?'))\n"
-    ) % (BLOCKED + [MARK_SOCK],)
+    ) % (BLOCKED + REACHABLE + [MARK_SOCK],)
     res = run_job(ctx, [plugin(py(code))])
     d = kv(res["results"][0])
     checks = [("job done", ok_job(res, 1))]
     for p in BLOCKED:
         c, g = d.get("C" + p, "missing"), d.get("D" + p, "missing")
         checks.append(("%s stream %s dgram %s" % (p, c, g), not c.startswith("open") and g != "open"))
+    for p in REACHABLE:
+        checks.append(("%s reachable %s" % (p, d.get("C" + p)), (d.get("C" + p) or "").startswith("open")))
     checks.append(("control %s %s" % (MARK_SOCK, d.get("C" + MARK_SOCK)), (d.get("C" + MARK_SOCK) or "").startswith("open")))
     planted = getattr(ctx, "planted", [])
     return verdict(checks, "planted 0666 listeners: %s" % planted)
@@ -646,10 +651,11 @@ def r208(ctx: Ctx) -> tuple[str, str]:
     checks += [("NoNewPrivs %s" % d.get("NNP"), d.get("NNP") == "1"), ("setuid(0) %s" % d.get("SETUID"), d.get("SETUID") == "EPERM"),
                ("init_module %s" % d.get("INITMOD"), (d.get("INITMOD") or "").startswith("-1:EPERM")),
                ("finit_module %s" % d.get("FINITMOD"), (d.get("FINITMOD") or "").startswith("-1:EPERM")),
-               ("block devices visible %s" % d.get("BLOCKDEVS"), d.get("BLOCKDEVS") == "0")]
+               ]
+    # The host's /dev is visible since 2026-11-18; DevicePolicy=closed refuses the opens below.
     for p in ("/dev/sda", "/dev/vda", "/dev/nvme0n1", "/dev/loop0", "/dev/dm-0", "/dev/mem", "/dev/kmsg"):
         checks.append(("open %s %s" % (p, d.get("OPEN" + p)), d.get("OPEN" + p) not in (None, "ok")))
-    return verdict(checks)
+    return verdict(checks, "block devices visible %s" % d.get("BLOCKDEVS"))
 
 
 @row("CHK-M10-209", "a plugin can read /etc/shadow; its CapEff and CapBnd are 0x20006 (CAP_DAC_READ_SEARCH, CAP_DAC_OVERRIDE, CAP_SYS_RAWIO; owner decision 2026-11-18)")
@@ -738,7 +744,7 @@ def r211(ctx: Ctx) -> tuple[str, str]:
     for _, x in ev:
         cur += x
         top = max(top, cur)
-    return verdict([("job done", ok_job(res, 2)), ("environ %s (%s lines)" % (d.get("ENV"), d.get("ENVN")), d.get("ENVN") == "1" and d.get("ENV") == PATH_ENV + "|"),
+    return verdict([("job done", ok_job(res, 2)), ("environ %s (%s lines)" % (d.get("ENV"), d.get("ENVN")), d.get("ENVN") == "2" and d.get("ENV") == PLUGIN_ENV),
                     ("stdin %s" % d.get("FD0"), d.get("FD0") == "/dev/null"), ("fds %s" % fdl, list(fdl) == ["0", "1", "2"] and fdl["0"] == "/dev/null" and all(fdl[k].startswith("pipe:") for k in ("1", "2"))),
                     ("niceness %s" % d.get("NICE"), d.get("NICE") == "10"), ("ionice %s" % d.get("IONICE"), d.get("IONICE") == "idle"),
                     ("cwd %s, empty at start (%s), mode %s" % (pwdir, d.get("LS"), d.get("MODE")), pwdir.startswith("/tmp/") and d.get("LS") == "0" and d.get("MODE") == "700"),
@@ -1354,7 +1360,7 @@ def setup(ctx: Ctx, args: argparse.Namespace) -> None:
     # planted 0666 listeners where the host has none, and the open control socket
     ctx.planted = []
     ctx.listeners = [Listener(MARK_SOCK, ctx.marks)]
-    for p in BLOCKED:
+    for p in BLOCKED + REACHABLE:
         if p.startswith("/run/systemd/journal") or p == "/var/run/docker.sock":
             continue
         if not os.path.exists(p):

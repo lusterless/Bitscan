@@ -13,20 +13,25 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_RAWIO
 NoNewPrivileges=yes
 # Lets the runner put each plugin in its own cgroup and kill it afterwards
 Delegate=yes
-# Whole filesystem read-only; the only writable place is a private /tmp
+# Whole filesystem read-only; only a private /tmp and /var/tmp and the cgroup tree are writable
 ProtectSystem=strict
 PrivateTmp=yes
-# /dev/shm is shared with the host and ProtectSystem= leaves it writable: make it read-only
-ReadOnlyPaths=/dev/shm
-# Only system binaries can be executed; /tmp and user paths cannot (NoExecPaths=/ does not reach the private /tmp and /var/tmp, so they are listed)
+# ProtectSystem= leaves these writable in this unit, and CAP_DAC_OVERRIDE skips file permissions: make them read-only
+ReadOnlyPaths=/dev/shm /run
+BindReadOnlyPaths=/usr /sys /dev
+# The runner manages the plugin cgroups
+ReadWritePaths=/sys/fs/cgroup
+# Only system binaries can be executed: /usr stays executable because it is its own mount above. No ExecPaths=/usr, which would make /usr writable
 NoExecPaths=/ /tmp /var/tmp
-ExecPaths=/usr /bin /sbin /lib -/lib64
 ProtectHome=read-only
 UMask=0077
 # GPU/IB baseline (owner decision 2026-11-18): host /dev, but only the devices below can be opened
 PrivateDevices=no
 DevicePolicy=closed
+# Newer NVIDIA drivers name the device class nvidia and nvidiactl, older ones nvidia-frontend
 DeviceAllow=char-nvidia-frontend rw
+DeviceAllow=char-nvidia rw
+DeviceAllow=char-nvidiactl rw
 DeviceAllow=char-nvidia-uvm rw
 DeviceAllow=char-nvidia-caps r
 DeviceAllow=char-infiniband_mad rw

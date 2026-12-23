@@ -12,9 +12,7 @@ auth/vault.py or tests/fake_vault.py still exist.
 
 The deliberate leftovers (owner decision 2026-12-14):
 - the one-time "upgrading from a release that used OpenBao" subsection of the
-  operations runbook, and README's data key paragraph, which names the switch;
-- the 0.6.0 Compatibility paragraph of the operations runbook ("vault key"),
-  which describes release 0.6.0 and is rewritten at the next release step;
+  operations runbook;
 - the manager's own handling of old values (`vault:v` prefix, the OpenBao
   message) and of the three removed variables (ignored, one warning);
 - the m0008 migration comment (migrations are forward-only);
@@ -45,8 +43,6 @@ ALLOW: list[tuple[str, str | None, str]] = [
         "the three removed variables",
     ),
     ("manager/bitscan_manager/db/migrations/versions/m0008_cluster_audit.py", r"encrypted with a vault key", "forward-only migration comment"),
-    (OPS, r"vault key used for TOTP seeds", "0.6.0 Compatibility paragraph (rewritten at the release step)"),
-    ("README.md", r"^\*\*Data key\*\*", "data key paragraph names the switch"),
     ("deploy/tests/check_no_openbao.py", None, "this file"),
     ("deploy/tests/check_manager_host.sh", None, "asserts no vault variable on the host"),
     ("deploy/tests/test_manager_wheel.sh", None, "leftover variables are ignored with a warning"),
