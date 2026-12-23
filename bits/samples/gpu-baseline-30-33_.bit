@@ -1030,7 +1030,7 @@ for f in /dev/mst/*; do
   if [ -e "$f" ]; then mlx_devs=$(ls /dev/mst/* 2>/dev/null | grep -E 'pciconf|pci_cr' | tr '\n' ' '); break; fi
 done
 if [ -z "$mlx_devs" ]; then
-  mlx_devs=$(lspci -Dn 2>/dev/null | awk '$3 ~ /^15b3:/ {print $1}' | tr '\n' ' ')
+  mlx_devs=$(lspci -Dn 2>/dev/null | awk '$2 ~ /^02/ && $3 ~ /^15b3:/ {print $1}' | tr '\n' ' ')
 fi
 if [ -z "$mlx_devs" ]; then
   echo "n/a no Mellanox/NVIDIA NIC"; exit 0
@@ -1041,6 +1041,7 @@ else
   for dev in $mlx_devs; do
     q_out=$(timeout 30 "$flint_bin" -d "$dev" q 2>/dev/null)
     if [ -z "$q_out" ]; then item WARN "UNVERIFIED $(basename "$dev") flint query returned nothing (mst started? device access?)"; sec_unknown=$((sec_unknown + 1)); continue; fi
+    if echo "$q_out" | grep -q '^-E-'; then item WARN "UNVERIFIED $(basename "$dev") flint cannot open the device (mst started? root needed?)"; sec_unknown=$((sec_unknown + 1)); continue; fi
     sec_attr=$(echo "$q_out" | grep -i 'Security Attributes' | head -1 | sed 's/^[^:]*:[[:space:]]*//' | sed 's/[[:space:]]*$//')
     dname=$(basename "$dev")
     fw_ver=$(echo "$q_out" | awk -F: '/^FW Version/{gsub(/[[:space:]]/,"",$2); print $2; exit}')

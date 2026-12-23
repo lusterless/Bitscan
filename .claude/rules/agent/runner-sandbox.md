@@ -19,7 +19,7 @@ Spec: TS §3.5 (job execution) and §3.7 (privilege model and units). Default re
 - **Job checks:** re-check the job's `agent_id` against `/var/lib/bitscan-agent/agent_id`, `pickup_by` (future, at most 25 h away) and the job ids seen in memory. These checks catch mistakes, not attacks; that is an accepted risk (TS §3.7).
 - **Process hygiene:** set `PR_SET_DUMPABLE` to 0. Make every descriptor close-on-exec. Accepted: a plugin can signal the runner, which only restarts it (`Restart=always`).
 - **Plugin environment:** each plugin gets only stdin from `/dev/null` and its stdout and stderr pipes, plus:
-  - `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and an otherwise empty environment;
+  - `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `GOMAXPROCS=2`, and an otherwise empty environment;
   - `nice 10` and `ionice -c3`;
   - its own empty temp directory;
   - its `timeout_s`;

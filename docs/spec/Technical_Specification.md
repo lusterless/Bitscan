@@ -251,7 +251,7 @@ Inventory is a **system job**. Every `system_schedule.interval_s` for `inventory
 ### 3.5 Job execution (compliance plugins)
 
 - A compliance job carries the plugins to run (`{plugin_uuid, execute, timeout_s}`) and the redaction patterns (§6.5). Operator and ExpectedResult stay on the manager. The agent never stores plugin commands between jobs.
-- The agent passes the whole job to the runner (§3.7), which runs each plugin with `/bin/sh -c`: `PATH` set to `/usr/sbin:/usr/bin:/sbin:/bin`, empty environment, stdin from `/dev/null`, no inherited file descriptors other than its stdout and stderr pipes, `nice 10`, `ionice -c3`, its own cgroup inside its job's cgroup, its own empty temp directory inside its job's temp directory (§3.7), and the per-plugin timeout. At most `max_parallel_plugins` of one job run at once.
+- The agent passes the whole job to the runner (§3.7), which runs each plugin with `/bin/sh -c`: `PATH` set to `/usr/sbin:/usr/bin:/sbin:/bin` and `GOMAXPROCS` to `2` (so Go programs such as the Docker client stay under the task limit on hosts with many CPUs), otherwise empty environment, stdin from `/dev/null`, no inherited file descriptors other than its stdout and stderr pipes, `nice 10`, `ionice -c3`, its own cgroup inside its job's cgroup, its own empty temp directory inside its job's temp directory (§3.7), and the per-plugin timeout. At most `max_parallel_plugins` of one job run at once.
 - When a plugin exits or times out, every process left in its cgroup is killed (`cgroup.kill`) and its temp directory is deleted. When a job ends, the runner kills and removes that job's cgroup subtree, kills any process left in its own cgroup, `supervisor` or `plugins` other than itself, and deletes that job's temp directory. When no job is running (after the last running job ends, and at start-up), it also kills every other process in its cgroup subtree and empties its private `/tmp` and `/var/tmp`. A plugin process never outlives its job, except one that moved itself into another running job's cgroup: that one is killed when that other job ends, and never outlives the runner's busy period (§8.1, accepted).
 - The runner reads up to 1 MB of each stream, applies the job's redaction patterns (RE2; each match replaced with `[REDACTED]`; a `BEGIN … PRIVATE KEY` line with no matching end line is redacted to the end of the buffer), and only then truncates to 64 KB stdout and 16 KB stderr, so a secret cut by the cap is never partly returned. Unredacted output never leaves the host or reaches the spool. Redaction is best-effort: it removes only what the patterns match (§8.1). Checks must not depend on text the patterns would redact.
 - Captured per plugin: exit code, redacted stdout and stderr, start and end timestamps, timed-out flag, truncated flag. The agent does not judge PASS/FAIL.
@@ -274,12 +274,12 @@ log_level: info
 
 ### 3.7 Privilege model
 
-The agent is split into processes so that the part talking to the network has no privileges, and the part that can read every file is a non-root user that can change nothing.
+The agent is split into processes so that the part talking to the network has no privileges, and the part that can read every file is a non-root user with a read-only view of the filesystem (§8.1 lists what its devices and sockets still allow).
 
 | Process | Runs as | Does | Cannot |
 | --- | --- | --- | --- |
 | `bitscan-agent` | `bitscan`, no capabilities | Heartbeat, job pull, job checks, inventory collection, result and inventory upload | Read root-only files, run plugin commands |
-| `bitscan-runner` and its plugins | `bitscan-runner`, only `CAP_DAC_READ_SEARCH` (read any file) | Checks jobs, runs plugin `Execute` commands, redacts and returns output | Write outside its private `/tmp`, access devices, open IP sockets, execute files outside system binary paths, trace other processes, call D-Bus methods other than read-only ones, gain privileges, load kernel modules. Plugins **can** read any file and connect to local Unix sockets that accept any user, except those blocked in the unit. |
+| `bitscan-runner` and its plugins | `bitscan-runner`, with `CAP_DAC_READ_SEARCH` (read any file), `CAP_DAC_OVERRIDE` and `CAP_SYS_RAWIO` (owner decision 2026-11-18) | Checks jobs, runs plugin `Execute` commands, redacts and returns output | Write files outside its private `/tmp` and `/var/tmp` and the cgroup tree, open devices other than those the unit lists, open IP sockets, execute files outside system binary paths, trace other processes, call D-Bus methods other than read-only ones, gain privileges, load kernel modules. Plugins **can** read any file and connect to local Unix sockets, including those of Docker and containerd, except those blocked in the unit. |
 | `bitscan-capread` (on by default, owner decision 2026-11-16) | a dynamic unprivileged user in the root group, with only `CAP_NET_ADMIN` and `CAP_AUDIT_CONTROL` | Runs exactly three fixed requests for the runner: `nft -j list ruleset`, `auditctl -l`, and reading `/sys/kernel/security/apparmor/profiles` | Run anything else. It takes a request name, never a command line or a path. |
 
 **How agent and runner talk**
@@ -290,7 +290,7 @@ The agent is split into processes so that the part talking to the network has no
 - The runner moves itself into a leaf cgroup of its own (`supervisor`). Each job gets a cgroup `plugins/j-<n>` inside the `plugins` cgroup, which holds every job's plugins so they share one task limit, and each of its plugins a fresh child `plugins/j-<n>/p-<m>`. After each job it kills that job's subtree and any stray process or cgroup outside the running jobs' cgroups; when no job runs it kills every process in its subtree except itself, so a plugin that moves itself elsewhere in the subtree is still killed (§3.5).
 - One Unix connection carries one job. The runner serves at most 4 connections at once (the top of `max_parallel_jobs`); a fifth is refused `busy` without its request being read.
 - Each job gets a temp directory `/tmp/bitscan-j-<random>` (0700) in the runner's private `/tmp`; each plugin's working directory is a fresh `p-<random>` (0700) inside it. No `TMPDIR` is set.
-- The runner re-checks the `agent_id` (read from `/var/lib/bitscan-agent/agent_id`), `pickup_by` and the job id itself. These catch mistakes, not attacks: jobs are not signed, so the runner cannot tell a real job from one a compromised `bitscan-agent` process made up. Such a process can make the runner read any file on that host and return it, including password hashes, SSH and TLS private keys, the host's own agent token and service credentials. The runner itself still cannot write files or open IP connections, but those stolen credentials can be used to gain root on that host and to reach other systems that trust them. Treat a compromised `bitscan-agent` as a compromise of every secret stored on that host. This is an accepted risk (§8.1).
+- The runner re-checks the `agent_id` (read from `/var/lib/bitscan-agent/agent_id`), `pickup_by` and the job id itself. These catch mistakes, not attacks: jobs are not signed, so the runner cannot tell a real job from one a compromised `bitscan-agent` process made up. Such a process can make the runner read any file on that host and return it, including password hashes, SSH and TLS private keys, the host's own agent token and service credentials. The runner itself still cannot write host files directly or open IP connections, but those stolen credentials can be used to gain root on that host and to reach other systems that trust them. Treat a compromised `bitscan-agent` as a compromise of every secret stored on that host. This is an accepted risk (§8.1).
 
 **Runner socket (`bitscan-runner.socket`)**
 
@@ -329,20 +329,25 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_RAWIO
 NoNewPrivileges=yes
 # Lets the runner put each plugin in its own cgroup and kill it afterwards
 Delegate=yes
-# Whole filesystem read-only; the only writable place is a private /tmp
+# Whole filesystem read-only; only a private /tmp and /var/tmp and the cgroup tree are writable
 ProtectSystem=strict
 PrivateTmp=yes
-# /dev/shm is shared with the host and ProtectSystem= leaves it writable: make it read-only
-ReadOnlyPaths=/dev/shm
-# Only system binaries can be executed; /tmp and user paths cannot (NoExecPaths=/ does not reach the private /tmp and /var/tmp, so they are listed)
+# ProtectSystem= leaves these writable in this unit, and CAP_DAC_OVERRIDE skips file permissions: make them read-only
+ReadOnlyPaths=/dev/shm /run
+BindReadOnlyPaths=/usr /sys /dev
+# The runner manages the plugin cgroups
+ReadWritePaths=/sys/fs/cgroup
+# Only system binaries can be executed: /usr stays executable because it is its own mount above. No ExecPaths=/usr, which would make /usr writable
 NoExecPaths=/ /tmp /var/tmp
-ExecPaths=/usr /bin /sbin /lib -/lib64
 ProtectHome=read-only
 UMask=0077
 # GPU/IB baseline (owner decision 2026-11-18): host /dev, but only the devices below can be opened
 PrivateDevices=no
 DevicePolicy=closed
+# Newer NVIDIA drivers name the device class nvidia and nvidiactl, older ones nvidia-frontend
 DeviceAllow=char-nvidia-frontend rw
+DeviceAllow=char-nvidia rw
+DeviceAllow=char-nvidiactl rw
 DeviceAllow=char-nvidia-uvm rw
 DeviceAllow=char-nvidia-caps r
 DeviceAllow=char-infiniband_mad rw
@@ -381,7 +386,7 @@ RestartSec=10
 WantedBy=multi-user.target
 ```
 
-`ProtectControlGroups=` is deliberately not set on the runner: it would make the cgroup tree read-only and stop the runner killing plugin cgroups. `NoExecPaths=`, `ExecPaths=` and `PrivateIPC=` need systemd 248 or later, which every supported release has. `NoExecPaths=/` alone does not reach the mounts `PrivateTmp=` adds, and `ProtectSystem=strict` leaves `/dev` writable, so the unit lists `/tmp` and `/var/tmp` for `NoExecPaths=` and makes the host-shared `/dev/shm` read-only (sandbox suite CHK-M10-201 and -203, user decision 2026-11-03). The runner is not given `PrivateNetwork=`, because network checks (`ss`, `ip`) must see the host's network; plugins can therefore also reach abstract Unix sockets, which is accepted.
+`ProtectControlGroups=` is deliberately not set on the runner: it would make the cgroup tree read-only and stop the runner killing plugin cgroups. `NoExecPaths=` and `PrivateIPC=` need systemd 248 or later, which every supported release has. `NoExecPaths=/` alone does not reach the mounts `PrivateTmp=` adds, so the unit lists `/tmp` and `/var/tmp` for it (sandbox suite CHK-M10-203, user decision 2026-11-03). `ProtectSystem=strict` leaves `/dev` and `/sys` writable, and in this unit also `/run`; systemd keeps one access mode per path, so `ExecPaths=/usr` would make `/usr` writable. File permissions hid this until the runner got `CAP_DAC_OVERRIDE` (releases 0.5.4 to 0.6.0). The unit therefore has no `ExecPaths=`, binds `/usr`, `/sys` and `/dev` read-only, and lists `/run` and the host-shared `/dev/shm` in `ReadOnlyPaths=` (CHK-M10-201, owner decision 2026-12-23). A read-only mount does not stop a plugin opening an allowed device or connecting to a socket. The cgroup tree stays writable for the runner, so with `CAP_DAC_OVERRIDE` a plugin can write to other services' cgroups (§8.1). The runner is not given `PrivateNetwork=`, because network checks (`ss`, `ip`) must see the host's network; plugins can therefore also reach abstract Unix sockets, which is accepted.
 
 **Agent unit (`bitscan-agent.service`)**
 
@@ -1423,7 +1428,7 @@ Because `.bit` files run shell commands that can read every file on every endpoi
 
 ### 8.1 Security controls
 
-**Accepted risk (owner decision 2026-11-18).** For the GPU baseline, the runner can open NVIDIA, InfiniBand MAD (umad, verbs) and mst devices, has `CAP_DAC_OVERRIDE` and `CAP_SYS_RAWIO`, may use `@raw-io` system calls and can reach the docker and containerd sockets. Every plugin of every policy is therefore root-equivalent on agent hosts (for example `docker run --privileged`) and can send InfiniBand management packets that change the fabric. Mitigations are the same as for unsigned jobs: admin TOTP, import alerts and the audit log.
+**Accepted risk (owner decision 2026-11-18).** For the GPU baseline, the runner can open NVIDIA, InfiniBand MAD (umad, verbs) and mst devices, has `CAP_DAC_OVERRIDE` and `CAP_SYS_RAWIO`, may use `@raw-io` system calls and can reach the docker and containerd sockets. Every plugin of every policy is therefore root-equivalent on agent hosts (for example `docker run --privileged`) and can send InfiniBand management packets that change the fabric. A plugin can also write to the cgroups of other services. The read-only filesystem (§3.7, owner decision 2026-12-23) stops plugins changing host files directly, which protects against mistakes; it does not stop changes made through the Docker or containerd socket or a device. Mitigations are the same as for unsigned jobs: admin TOTP, import alerts and the audit log.
 
 | Risk | Control |
 | --- | --- |
@@ -1432,7 +1437,7 @@ Because `.bit` files run shell commands that can read every file on every endpoi
 | Unintended or malicious policy | Only admins can upload policies, and only server administrators can write the policy folder; every import is validated, audit-logged and alerted; write-like commands are rejected (BIT102) and the sandbox blocks writes |
 | Stolen admin credentials | TOTP for admin sign-in; API tokens expire, are revocable, cannot create API tokens or change TOTP, and are revoked with their owner; every import, delete and settings change alerts. **Accepted risk:** a stolen admin session or admin API token can upload a policy that reads any file on every host, with the same fleet-wide credential exposure as a manager compromise. |
 | Tampering with verdicts | Every import is validated, audit-logged and alerted; results snapshot what ran; re-evaluation only adds rows |
-| Plugin tries to change the host | Write-like commands rejected at import (BIT102); runner is non-root with only `CAP_DAC_READ_SEARCH`, a read-only filesystem, no devices, no IP sockets, execution limited to system binaries, no new privileges and a read-only D-Bus policy; sockets of Docker, snapd and journald blocked; live firewall and audit rules and the loaded AppArmor profiles only through the hardened fixed-command helper (§3.7) |
+| Plugin tries to change the host | Write-like commands rejected at import (BIT102); runner is non-root with a read-only filesystem, only the listed GPU, InfiniBand and mst devices, no IP sockets, execution limited to system binaries, no new privileges and a read-only D-Bus policy; sockets of snapd and journald blocked (Docker and containerd are reachable, accepted above); live firewall and audit rules and the loaded AppArmor profiles only through the hardened fixed-command helper (§3.7) |
 | Compromise of the `bitscan-capread` helper | On by default on every host (owner decision 2026-11-16), a root user can turn it off per host; three fixed requests, never a command line or path; accepts only uid `bitscan-runner`; the full §3.7 sandbox; helper changes are shown and audit-logged. **Accepted risk:** the helper runs in the root group, so a compromise of the helper process could read files that group root can read (for example `/etc/sudoers`) on that host, in addition to what its two capabilities allow. |
 | Plugin outlives its job or interferes with the runner | Each plugin gets its own cgroup, killed when it ends; its temp directory is deleted; the socket and its directory are root-owned; descriptors are close-on-exec; the runner is non-dumpable and `ptrace` is blocked; the runner kills its job's subtree and any stray process in its own cgroup or `supervisor` after each job, and its whole subtree when no job runs. **Accepted:** a plugin can signal the runner, which only restarts it. **Accepted (owner decision 2026-11-14):** with parallel jobs, a plugin that moves itself into another running job's cgroup is killed when that job ends, or by the full sweep when no job runs, not when its own job ends; all jobs share the runner unit's CPU, memory and task limits. |
 | Bug or compromise in the agent's network code | `bitscan-agent` runs as an unprivileged user with no capabilities and a system-call filter. **Accepted risk:** jobs are not signed, so a compromised agent process can make that host's runner read any file on that host, including its password hashes, private keys and credentials, which can be used to gain root there and to reach systems that trust them (§3.7). |
@@ -1475,7 +1480,7 @@ Because `.bit` files run shell commands that can read every file on every endpoi
 | Contract | JSON Schemas for all agent routes, shared by the Python manager and the Go agent | Both pass the same fixtures |
 | Integration | API + PostgreSQL (Testcontainers) | All endpoints, rebuild on a corrupted catalog, partition maintenance; a scan queued while the same policy is dispatched or running on a host inserts that host's job `cancelled` with `already_running`, and other hosts' jobs `queued`; `max_parallel_jobs` is in the heartbeat response for agents 0.5.0 or later only; grant probes: `bitscan_app` cannot update or delete results through the parent, the default partition or a newly created partition, and cannot delete scans, jobs, agents or the audit log, or move a job to another host or scan; `bitscan_retention` can delete only from tables with a retention rule |
 | Agent | Runner timeouts, output caps, redaction, spool overflow, back-off; at most `max_parallel_jobs` compliance jobs at once, started in pull order; a job sharing a `plugin_uuid` with a running job waits; `max_parallel_jobs` from the heartbeat applied and clamped; runner: up to 4 jobs at once and a fifth refused `busy`; a job's end kills only its own cgroup subtree and temp directory while another job runs; the full sweep and `/tmp` emptying when the last job ends | Runs in CI on Ubuntu 22.04, 24.04 and Debian 12, on amd64 and arm64 |
-| Sandbox | Units pass `systemd-analyze verify` as written; a plugin cannot write files, open IP sockets, execute files outside system paths, reach the blocked local sockets, `ptrace` the runner, inherit the runner's socket, call state-changing D-Bus methods, replace the socket or outlive its job; two jobs at once: ending one never kills the other's plugins or deletes its temp directory, and a plugin moved into the other job's cgroup dies when that job ends; the full CIS plugin set passes under the sandbox and BIT102 | Every PR touching units, runner or plugins; amd64 and arm64 |
+| Sandbox | Units pass `systemd-analyze verify` as written; a plugin cannot write files outside its private `/tmp` and `/var/tmp` and the cgroup tree, open IP sockets, execute files outside system paths, reach the blocked local sockets, `ptrace` the runner, inherit the runner's socket, call state-changing D-Bus methods, replace the socket or outlive its job; two jobs at once: ending one never kills the other's plugins or deletes its temp directory, and a plugin moved into the other job's cgroup dies when that job ends; the full CIS plugin set passes under the sandbox and BIT102 | Every PR touching units, runner or plugins; amd64 and arm64 |
 | End-to-end | Enrol → approve enrolment → heartbeat → inventory → import → scan → results | Nightly, 3 VMs |
 | Load | 10,000 simulated agents heartbeating | p95 heartbeat < 200 ms |
 | Security | Expired, foreign and replayed jobs rejected by agent and runner; tokens rejected on the wrong route group; API tokens refused for sensitive actions, token creation and TOTP changes; non-admins refused for policy upload and delete; uploads with hostile file names stored safely; first result wins under concurrent retries; BIT015 / BIT102 rejections; agent refuses a manager certificate that fails verification or its pin | Every PR touching importer, auth, agent or runner |

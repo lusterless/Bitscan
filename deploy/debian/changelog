@@ -1,7 +1,10 @@
 bitscan-agent (0.7.0-1) unstable; urgency=medium
 
-  * Release 0.7.0 of the Bitscan agent, with manager 0.7.0. The agent code
-    is unchanged from 0.6.0.
+  * Release 0.7.0 of the Bitscan agent, with manager 0.7.0.
+  * Runner sandbox fix: since 0.5.5 a plugin could write to /usr, /run,
+    /sys and /dev on the host. They are read-only again (TS 3.7).
+  * The runner allows the device names of newer NVIDIA drivers, and sets
+    GOMAXPROCS=2 so the Docker client works on hosts with many CPUs.
   * The manager encrypts stored secrets with its own data key. Upgrading
     from 0.6.0 means every TOTP user enrols again and every kubeconfig is
     uploaded again (manager-operations.md section 1).
