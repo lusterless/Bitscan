@@ -62,6 +62,8 @@ def login(
         )
     except login_service.LoginFailed:
         raise Problem(401, "unauthorized", UNAUTHORIZED_DETAIL) from None
+    except login_service.TotpRequired:
+        raise Problem(401, "totp_required", "Enter your TOTP code.") from None
     response.headers.append(
         "Set-Cookie", session_cookie.set_cookie_header(result.token)
     )
