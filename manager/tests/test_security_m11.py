@@ -246,7 +246,8 @@ POST_M11_PINS = {
         "125b22567c8376295b974ce119713442acb22530d31c05ca567370681b356505"
     ),
     "auth/login.py": (
-        "07c956ea42c2e7868f55476ec53b1d082919c3df29651e777a41b094d26f244f"
+        # 401 totp_required for the code page (TS §6.2; work/decisions.md 2026-12-25).
+        "3e1b54509380c26f7ce7173991ba34a8d8f34ef9660f35392957e7b621bd045d"
     ),
     "auth/totp_enrol.py": (
         "da5e242f1d2a9eb7d25d053c238191b02848c9318efcd3f1d62c3467604e8401"
