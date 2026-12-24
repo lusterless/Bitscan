@@ -324,19 +324,13 @@ async function go(hash: string): Promise<void> {
   await settle();
 }
 
-async function signIn(code = ""): Promise<void> {
+async function signIn(): Promise<void> {
   fireEvent.change(screen.getByLabelText("Username"), {
     target: { value: "u" },
   });
   fireEvent.change(screen.getByLabelText("Password"), {
     target: { value: PASSWORD },
   });
-  fireEvent.change(
-    screen.getByLabelText(
-      "TOTP code (required for admins and accounts with TOTP)",
-    ),
-    { target: { value: code } },
-  );
   fireEvent.submit(
     screen
       .getByRole("button", { name: "Sign in" })
@@ -396,7 +390,7 @@ describe("CHK-M5-280 navigation per role", () => {
       manager(role, true);
       render(<App />);
       expect(screen.queryByRole("navigation")).toBeNull();
-      await signIn("123456");
+      await signIn();
       expect(nav()).toEqual(entries);
       expect(window.location.hash).toBe("#/hosts");
       expect(
@@ -421,7 +415,7 @@ describe("CHK-M5-281 an admin route opened by a non-admin", () => {
     async (role) => {
       manager(role, true);
       render(<App />);
-      await signIn("123456");
+      await signIn();
       for (const hash of ["#/enrolment/requests", "#/enrolment/tokens"]) {
         await go(hash);
         expect(
@@ -441,7 +435,7 @@ describe("CHK-M5-281 an admin route opened by a non-admin", () => {
   it("an admin on the same hashes gets the screens", async () => {
     manager("admin", true);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/enrolment/requests");
     expect(
       screen.getByRole("heading", { level: 1, name: "Enrolment requests" }),
@@ -547,7 +541,7 @@ describe("CHK-M5-284 sign-out and 401", () => {
         c.path === "/api/v1/auth/logout" ? (reply() as Response) : null,
       );
       render(<App />);
-      await signIn("123456");
+      await signIn();
       fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
       await settle();
       expect(currentSession()).toBeNull();
@@ -564,7 +558,7 @@ describe("CHK-M5-284 sign-out and 401", () => {
         fail && c.method === "GET" ? problem(401, "unauthorized") : null,
       );
       render(<App />);
-      await signIn("123456");
+      await signIn();
       // Leave the route first (the password screen sends nothing), so the
       // screen under test mounts and requests again.
       await go("#/account/password");
@@ -584,7 +578,7 @@ describe("CHK-M5-284 sign-out and 401", () => {
       c.path === "/api/v1/auth/password" ? noContent() : null,
     );
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/account/password");
     for (const l of [
       "Current password",
@@ -616,7 +610,7 @@ describe("CHK-M5-285 a reload starts at sign-in", () => {
   it("fresh modules have no session, whatever the hash", async () => {
     manager("admin", true);
     const first = render(<App />);
-    await signIn("123456");
+    await signIn();
     expect(screen.getByRole("navigation", { name: "Main" })).toBeTruthy();
     first.unmount();
     window.location.hash = "#/enrolment/tokens";
@@ -647,7 +641,7 @@ describe("CHK-M5-286 sign-in, three screens, sign-out: the token goes nowhere", 
   it("storage, cookie, IndexedDB, console, history and URL never hold it", async () => {
     manager("admin", true);
     const { container } = render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/hosts/" + ID);
     await go("#/packages");
     fireEvent.submit(screen.getByRole("form", { name: "Search packages" }));
@@ -679,7 +673,7 @@ describe("CHK-M5-287 hostile text on every screen", () => {
   ])("%s renders the hostile strings literally", async (hash, heading) => {
     manager("admin", true);
     const { container } = render(<App />);
-    await signIn("123456");
+    await signIn();
     await go(hash);
     if (hash === "#/packages") {
       fireEvent.submit(screen.getByRole("form", { name: "Search packages" }));
@@ -723,7 +717,7 @@ describe("CHK-M7-390 the M7 routes per role (REQ-183 (3))", () => {
     async (role) => {
       manager(role, true);
       render(<App />);
-      await signIn("123456");
+      await signIn();
       for (const hash of M7_ADMIN) {
         await go(hash);
         expect(
@@ -750,7 +744,7 @@ describe("CHK-M7-390 the M7 routes per role (REQ-183 (3))", () => {
     async (role) => {
       manager(role, true);
       render(<App />);
-      await signIn("123456");
+      await signIn();
       await go("#/profiles");
       expect(
         screen.getByRole("heading", { level: 1, name: "Profiles" }),
@@ -778,7 +772,7 @@ describe("CHK-M7-390 the M7 routes per role (REQ-183 (3))", () => {
   it("an admin gets the three catalog screens and the profile actions", async () => {
     manager("admin", true);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/catalog/upload");
     expect(
       screen.getByRole("heading", { level: 1, name: "Upload policy" }),
@@ -803,7 +797,7 @@ describe("CHK-M7-390 the M7 routes per role (REQ-183 (3))", () => {
   it("each M7 nav entry links to its hash and is marked current there", async () => {
     manager("admin", true);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     for (const [label, hash, heading] of [
       ["Profiles", "#/profiles", "Profiles"],
       ["Upload policy", "#/catalog/upload", "Upload policy"],
@@ -833,7 +827,7 @@ describe("CHK-M7-393 the token on the M7 screens: never in a URL or storage", ()
   it("profiles, a status change, an upload, the history and a rebuild", async () => {
     manager("admin", true);
     const { container } = render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/profiles");
     await go("#/profiles/" + PID);
     fireEvent.click(screen.getByRole("button", { name: "Disable" }));
@@ -883,7 +877,7 @@ describe("CHK-M7-392 hostile text on the M7 screens, inside the shell", () => {
   ])("%s renders the hostile strings literally", async (hash, heading) => {
     manager("admin", true);
     const { container } = render(<App />);
-    await signIn("123456");
+    await signIn();
     await go(hash);
     if (heading !== null) {
       expect(
@@ -901,7 +895,7 @@ describe("CHK-M7-392 hostile text on the M7 screens, inside the shell", () => {
   it("an upload's findings and a rebuild's files render literally", async () => {
     manager("admin", true);
     const { container } = render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/catalog/upload");
     fireEvent.change(screen.getByLabelText(".bit file (at most 5 MiB)"), {
       target: { files: fileList(new File(["x"], H + ".bit")) },
@@ -963,7 +957,7 @@ describe("CHK-M11-271 role gating in the shell (plant CHK-M11-366)", () => {
   it("a viewer opening Run scan or Schedules by URL gets Not available; neither screen mounts or sends a request", async () => {
     manager("viewer", true, m11);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     for (const hash of ["#/scans/run", "#/scans/run/7", "#/schedules"]) {
       const before = calls.length;
       await go(hash);
@@ -984,7 +978,7 @@ describe("CHK-M11-271 role gating in the shell (plant CHK-M11-366)", () => {
     async (role) => {
       manager(role, true, m11);
       render(<App />);
-      await signIn("123456");
+      await signIn();
       await go("#/scans/run");
       expect(
         screen.getByRole("heading", { level: 1, name: "Run scan" }),
@@ -1001,7 +995,7 @@ describe("CHK-M11-271 role gating in the shell (plant CHK-M11-366)", () => {
   it("a viewer gets Scans, the scan detail and the results, with no Run scan", async () => {
     manager("viewer", true, m11);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/scans");
     expect(
       screen.getByRole("heading", { level: 1, name: "Scans" }),
@@ -1022,7 +1016,7 @@ describe("CHK-M11-271 role gating in the shell (plant CHK-M11-366)", () => {
   it("the Scans list links into the shell's routes", async () => {
     manager("operator", true, m11);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/scans");
     expect(
       screen.getByRole("link", { name: "Run scan" }).getAttribute("href"),
@@ -1038,7 +1032,7 @@ describe("CHK-M11-271 Run scan from a profile's page (#154 (c))", () => {
   it("an operator follows Run scan with the profile chosen, submits, and lands on the new scan", async () => {
     manager("operator", true, m11);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/profiles/" + PID);
     const link = screen.getByRole("link", { name: "Run scan" });
     expect(link.getAttribute("href")).toBe("#/scans/run/" + PID);
@@ -1063,7 +1057,7 @@ describe("CHK-M11-271 Run scan from a profile's page (#154 (c))", () => {
   it("a viewer's profile page offers no Run scan", async () => {
     manager("viewer", true, m11);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/profiles/" + PID);
     expect(screen.queryByRole("link", { name: "Run scan" })).toBeNull();
   });
@@ -1073,7 +1067,7 @@ describe("CHK-M11-270 the host page in the shell shows its scan history", () => 
   it("with links into the scan detail", async () => {
     manager("viewer", true, m11);
     render(<App />);
-    await signIn("123456");
+    await signIn();
     await go("#/hosts/" + ID);
     expect(requested()).toContain("GET /api/v1/agents/" + ID + "/scans");
     const region = screen.getByRole("region", { name: "Scans" });

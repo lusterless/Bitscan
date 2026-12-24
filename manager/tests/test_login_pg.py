@@ -192,10 +192,11 @@ def test_every_failure_gets_one_identical_401(env: Env) -> None:
         env.login("nobody-" + secrets.token_hex(3), PW),
         env.login(disabled, PW),
         env.login(plain, WRONG),
-        env.login(admin, PW),  # admin without a code
         env.login(admin, PW, "000000" if used != "000000" else "111111"),
         env.login(admin, PW, used),  # reused code
-        env.login(viewer_totp, PW),  # #49 (c): an enrolled viewer needs a code
+        env.login(admin, WRONG),  # enrolled, wrong password, no code
+        env.login(viewer_totp, WRONG),
+        env.login(viewer_totp, PW),  # right password during back-off, no code
         env.login(slow, PW),  # correct password during back-off
     ]
     bodies = {r.text for r in responses}
@@ -207,6 +208,31 @@ def test_every_failure_gets_one_identical_401(env: Env) -> None:
     assert len(header_sets) == 1
     body = responses[0].json()
     assert body["type"] == "unauthorized" and body["instance"] == LOGIN
+
+
+@pytest.mark.parametrize("role", ["admin", "viewer"])
+def test_right_password_without_a_code_asks_for_it(env: Env, role: str) -> None:
+    """Owner decision 2026-12-25: 401 totp_required, no session, not counted,
+    so the code is accepted straight away."""
+    seed = totp.new_seed()
+    name = env.user(role, seed=seed)
+    for _ in range(2):
+        resp = env.login(name, PW)
+        assert resp.status_code == 401
+        assert resp.json()["type"] == "totp_required"
+        assert "set-cookie" not in resp.headers
+    row = env.row(name)
+    assert row["failed_logins"] == 0 and row["next_login_at"] is None
+    resp = env.login(name, PW, code_for(seed, env.clock.at))
+    assert resp.status_code == 200 and resp.json()["totp_verified"] is True
+
+
+def test_asking_for_the_code_does_not_reset_failures(env: Env) -> None:
+    name = env.user("admin", seed=totp.new_seed())
+    env.login(name, WRONG)
+    env.clock.at = env.row(name)["next_login_at"]
+    assert env.login(name, PW).json()["type"] == "totp_required"
+    assert env.row(name)["failed_logins"] == 1
 
 
 # ------------------------------------------------------------ CHK-M2-172

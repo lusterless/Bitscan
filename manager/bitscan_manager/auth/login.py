@@ -2,6 +2,9 @@
 plan work/plans/TASK-038.md).
 
 Every failure raises LoginFailed, which the route answers with one 401 body.
+The one exception (owner decision 2026-12-25): a correct password without a
+code, for a user with TOTP, raises TotpRequired so the UI can ask for the code
+on a second page. It is not counted, and never raised during back-off.
 An unknown or disabled user and an attempt during back-off cost one dummy
 Argon2id verification, like a wrong password. At most four verifications run
 at once, real and dummy alike, in arrival order. A failed password or TOTP
@@ -32,6 +35,10 @@ FAILURE_CAP: Final = 1000  # repositories.users caps failed_logins here
 
 class LoginFailed(Exception):
     """One type for every sign-in failure; carries no reason."""
+
+
+class TotpRequired(Exception):
+    """The password is right, the user has TOTP and no code was sent."""
 
 
 class _FairSemaphore:
@@ -125,7 +132,7 @@ def login(
     step: int | None = None
     if user.totp_secret_enc is not None:  # #49 (c): every enrolled user
         if not totp_code:
-            raise _fail(runtime, user.user_id, now)
+            raise TotpRequired  # not a failure: counting would delay the code step
         seed = runtime.totp_cipher.decrypt(user.totp_secret_enc)  # may raise 503
         step = totp.match_step(seed, totp_code, now)
         if step is None:

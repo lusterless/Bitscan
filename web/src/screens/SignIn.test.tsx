@@ -2,7 +2,8 @@
 // Expected values: REQ-121 (1)-(5); TS §6.2 L1080 (bsu_ in memory), L1086-
 // L1089 (login body, TOTP code, admins must enrol), §6.3 L1136 (429 with
 // Retry-After); #48 (every refused sign-in looks the same); #85 (a), (e)
-// (the TOTP field is shown to everyone; next screen per role and TOTP).
+// (next screen per role and TOTP). Owner decision 2026-12-25: the code is asked
+// for on a second page, only after 401 totp_required.
 import {
   answer,
   bsu,
@@ -26,7 +27,7 @@ import { SignIn } from "./SignIn";
 const PASSWORD = "Correct-Horse-Battery-9";
 const CODE = "123456";
 const TOKEN = bsu("Q");
-const CODE_LABEL = "TOTP code (required for admins and accounts with TOTP)";
+const CODE_LABEL = "TOTP code";
 
 let watch: Watch;
 
@@ -56,10 +57,9 @@ function button(): HTMLButtonElement {
   return screen.getByRole("button", { name: "Sign in" }) as HTMLButtonElement;
 }
 
-function fill(username: string, password: string, code: string): void {
+function fill(username: string, password: string): void {
   fireEvent.change(field("Username"), { target: { value: username } });
   fireEvent.change(field("Password"), { target: { value: password } });
-  fireEvent.change(field(CODE_LABEL), { target: { value: code } });
 }
 
 async function settle(): Promise<void> {
@@ -85,11 +85,11 @@ async function submit(): Promise<void> {
 const submitAndSettle = submit;
 
 describe("CHK-M5-200 the sign-in body", () => {
-  it("is exactly {username, password, totp_code: null} for an empty code", async () => {
+  it("is exactly {username, password, totp_code: null} on the first page", async () => {
     answer(() => problem(401, "unauthorized"));
     render(<SignIn onSignedIn={vi.fn()} />);
-    expect(field(CODE_LABEL)).toBeTruthy();
-    fill(" alice ", PASSWORD, "");
+    expect(screen.queryByLabelText(CODE_LABEL)).toBeNull();
+    fill(" alice ", PASSWORD);
     await submit();
     expect(calls).toHaveLength(1);
     expect(calls[0]?.method).toBe("POST");
@@ -106,14 +106,6 @@ describe("CHK-M5-200 the sign-in body", () => {
     ]);
     expect(calls[0]?.authorization).toBeNull();
   });
-
-  it("sends the code as the typed string", async () => {
-    answer(() => problem(401, "unauthorized"));
-    render(<SignIn onSignedIn={vi.fn()} />);
-    fill("bob", PASSWORD, "012345");
-    await submit();
-    expect(JSON.parse(calls[0]?.body ?? "").totp_code).toBe("012345");
-  });
 });
 
 describe("CHK-M5-201 every 401 looks the same", () => {
@@ -121,12 +113,12 @@ describe("CHK-M5-201 every 401 looks the same", () => {
     const texts: string[] = [];
     for (const [type, detail] of [
       ["unauthorized", "DETAIL-ONE no such user"],
-      ["totp_required", "DETAIL-TWO wrong TOTP code"],
+      ["other", "DETAIL-TWO wrong password"],
     ] as const) {
       resetHttp();
       answer(() => problem(401, type, detail));
       const { unmount } = render(<SignIn onSignedIn={vi.fn()} />);
-      fill("carol", PASSWORD, CODE);
+      fill("carol", PASSWORD);
       await submit();
       const alert = screen.getByRole("alert");
       texts.push(alert.textContent ?? "");
@@ -134,9 +126,7 @@ describe("CHK-M5-201 every 401 looks the same", () => {
       unmount();
     }
     expect(texts[0]).toBe(texts[1]);
-    expect(texts[0]).toBe(
-      "Sign-in failed. Check your username, password and TOTP code.",
-    );
+    expect(texts[0]).toBe("Sign-in failed. Check your username and password.");
     expect(currentSession()).toBeNull();
   });
 });
@@ -148,7 +138,7 @@ describe("CHK-M5-202 a 429 holds the button for Retry-After", () => {
       problem(429, "rate_limited", "slow down", { "Retry-After": "7" }),
     );
     render(<SignIn onSignedIn={vi.fn()} />);
-    fill("dave", PASSWORD, CODE);
+    fill("dave", PASSWORD);
     const form = button().closest("form") as HTMLFormElement;
     await act(async () => {
       fireEvent.submit(form);
@@ -172,7 +162,7 @@ describe("CHK-M5-202 a 429 holds the button for Retry-After", () => {
   it("without Retry-After the button is not held", async () => {
     answer(() => problem(429, "rate_limited"));
     render(<SignIn onSignedIn={vi.fn()} />);
-    fill("dave", PASSWORD, CODE);
+    fill("dave", PASSWORD);
     await submit();
     expect(screen.getByRole("alert").textContent).toContain(
       "Too many requests. Wait a moment.",
@@ -194,36 +184,30 @@ describe("CHK-M5-203 password field and clearing", () => {
   it("the password input is type=password", () => {
     render(<SignIn onSignedIn={vi.fn()} />);
     expect(field("Password").type).toBe("password");
-    expect(field(CODE_LABEL).type).not.toBe("password");
   });
 
-  it.each(outcomes)(
-    "password and code are empty after a %s",
-    async (_n, reply) => {
-      answer(reply);
-      render(<SignIn onSignedIn={vi.fn()} />);
-      fill("erin", PASSWORD, CODE);
-      await submitAndSettle();
-      expect(calls).toHaveLength(1);
-      expect(field("Password").value).toBe("");
-      expect(field(CODE_LABEL).value).toBe("");
-      expect(field("Username").value).toBe("erin");
-      expect(document.body.innerHTML).not.toContain(PASSWORD);
-    },
-  );
+  it.each(outcomes)("the password is empty after a %s", async (_n, reply) => {
+    answer(reply);
+    render(<SignIn onSignedIn={vi.fn()} />);
+    fill("erin", PASSWORD);
+    await submitAndSettle();
+    expect(calls).toHaveLength(1);
+    expect(field("Password").value).toBe("");
+    expect(field("Username").value).toBe("erin");
+    expect(document.body.innerHTML).not.toContain(PASSWORD);
+  });
 
-  it("they are empty while the request is still in flight, and the button is disabled", async () => {
+  it("it is empty while the request is still in flight, and the button is disabled", async () => {
     const pending = deferred();
     answer(() => pending.promise);
     render(<SignIn onSignedIn={vi.fn()} />);
-    fill("erin", PASSWORD, CODE);
+    fill("erin", PASSWORD);
     await act(async () => {
       fireEvent.submit(button().closest("form") as HTMLFormElement);
       await new Promise((r) => setTimeout(r, 0));
     });
     expect(calls).toHaveLength(1);
     expect(field("Password").value).toBe("");
-    expect(field(CODE_LABEL).value).toBe("");
     expect(button().disabled).toBe(true);
     await act(async () => {
       pending.resolve(problem(401, "unauthorized"));
@@ -237,7 +221,7 @@ describe("CHK-M5-204 503 and success", () => {
   it("503 says the manager is unavailable", async () => {
     answer(() => problem(503, "unavailable", "db down"));
     render(<SignIn onSignedIn={vi.fn()} />);
-    fill("frank", PASSWORD, CODE);
+    fill("frank", PASSWORD);
     await submit();
     expect(screen.getByRole("alert").textContent).toContain(
       "The manager is unavailable. Try again later.",
@@ -247,7 +231,7 @@ describe("CHK-M5-204 503 and success", () => {
   it("a network failure says the same", async () => {
     answer(() => Promise.reject(new TypeError("down")));
     render(<SignIn onSignedIn={vi.fn()} />);
-    fill("frank", PASSWORD, CODE);
+    fill("frank", PASSWORD);
     await submit();
     expect(screen.getByRole("alert").textContent).toBe(
       "The manager is unavailable. Try again later.",
@@ -258,7 +242,7 @@ describe("CHK-M5-204 503 and success", () => {
     const hostile = "<img src=x onerror=alert(1)>";
     answer(() => problem(400, "invalid_request", hostile));
     const { container } = render(<SignIn onSignedIn={vi.fn()} />);
-    fill("frank", PASSWORD, CODE);
+    fill("frank", PASSWORD);
     await submit();
     expect(screen.getByText(hostile)).toBeTruthy();
     expect(container.querySelectorAll("img, script")).toHaveLength(0);
@@ -277,7 +261,7 @@ describe("CHK-M5-204 503 and success", () => {
       answer(() => json(200, loginResponse(role, enrolled, TOKEN)));
       const onSignedIn = vi.fn();
       render(<SignIn onSignedIn={onSignedIn} />);
-      fill("gina", PASSWORD, enrolled ? CODE : "");
+      fill("gina", PASSWORD);
       await submit();
       expect(onSignedIn).toHaveBeenCalledTimes(1);
       expect(onSignedIn).toHaveBeenCalledWith(next);
@@ -302,7 +286,7 @@ describe("CHK-M5-205 nothing else is sent, nothing is stored", () => {
   it("no request before submit; the sign-in is the only request", async () => {
     answer(() => json(200, loginResponse("viewer", true, TOKEN)));
     render(<SignIn onSignedIn={vi.fn()} />);
-    fill("hank", PASSWORD, CODE);
+    fill("hank", PASSWORD);
     expect(calls).toHaveLength(0);
     await submit();
     expect(calls.map((c) => c.method + " " + c.path)).toEqual([
@@ -310,5 +294,81 @@ describe("CHK-M5-205 nothing else is sent, nothing is stored", () => {
     ]);
     // The afterEach checks storage, cookie, IndexedDB, console, URL and
     // history for the password and the token.
+  });
+});
+
+describe("the code page (owner decision 2026-12-25)", () => {
+  function verify(): HTMLButtonElement {
+    return screen.getByRole("button", { name: "Verify" }) as HTMLButtonElement;
+  }
+
+  async function toCodePage(onSignedIn = vi.fn()): Promise<void> {
+    answer(() => problem(401, "totp_required", "DETAIL"));
+    render(<SignIn onSignedIn={onSignedIn} />);
+    fill("ivy", PASSWORD);
+    await submit();
+  }
+
+  async function sendCode(code: string): Promise<void> {
+    fireEvent.change(field(CODE_LABEL), { target: { value: code } });
+    const form = verify().closest("form") as HTMLFormElement;
+    await act(async () => {
+      fireEvent.submit(form);
+      await settle();
+    });
+  }
+
+  it("follows totp_required with no error, and shows only the code field", async () => {
+    await toCodePage();
+    expect(field(CODE_LABEL)).toBeTruthy();
+    expect(screen.queryByLabelText("Username")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.body.innerHTML).not.toContain(PASSWORD);
+    expect(currentSession()).toBeNull();
+  });
+
+  it("sends the username, password and code as typed, then signs in", async () => {
+    const onSignedIn = vi.fn();
+    await toCodePage(onSignedIn);
+    answer(() => json(200, loginResponse("admin", true, TOKEN)));
+    await sendCode("012345");
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(calls[1]?.body ?? "")).toEqual({
+      username: "ivy",
+      password: PASSWORD,
+      totp_code: "012345",
+    });
+    expect(onSignedIn).toHaveBeenCalledExactlyOnceWith("hosts");
+  });
+
+  it("a refused code stays on the page, empties the field and can be retried", async () => {
+    const onSignedIn = vi.fn();
+    await toCodePage(onSignedIn);
+    answer(() => problem(401, "unauthorized", "DETAIL"));
+    await sendCode(CODE);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Sign-in failed. Wait for a new code, then try again.",
+    );
+    expect(field(CODE_LABEL).value).toBe("");
+    answer(() => json(200, loginResponse("admin", true, TOKEN)));
+    await sendCode("654321");
+    expect(JSON.parse(calls[2]?.body ?? "").password).toBe(PASSWORD);
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("Back returns to an empty password and forgets the held one", async () => {
+    await toCodePage();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(field("Username").value).toBe("ivy");
+    expect(field("Password").value).toBe("");
+    answer(() => problem(401, "unauthorized"));
+    fill("ivy", "another-password");
+    await submit();
+    expect(JSON.parse(calls[1]?.body ?? "")).toEqual({
+      username: "ivy",
+      password: "another-password",
+      totp_code: null,
+    });
   });
 });
