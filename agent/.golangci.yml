@@ -107,6 +107,10 @@ linters:
         linters:
           - forbidigo
         text: never skip manager certificate verification
+      - path: ^internal/agent/transport/firstuse\.go$
+        linters:
+          - gosec
+        text: G402
       # Where processes may start (REQ-256). command_linux.go is the Linux half
       # of the inventory command runner (TASK-094); it starts nothing itself.
       - path: ^internal/(inventory/command(_linux)?|runner/spawn_linux|capread/serve_linux)\.go$

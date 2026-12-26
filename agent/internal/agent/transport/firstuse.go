@@ -117,7 +117,7 @@ func NewFirstUseConfig(managerURL, pinHex string, keys KeyStore, host HostState,
 		MinVersion: tls.VersionTLS12,
 		// Go's own check would refuse a self-signed manager. VerifyConnection
 		// replaces it, on full and resumed handshakes alike.
-		InsecureSkipVerify: true, //nolint:gosec // G402: VerifyConnection checks the manager's key (TS §3.2)
+		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			err := verify(cs)
 			if err != nil {
