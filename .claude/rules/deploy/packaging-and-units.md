@@ -37,7 +37,7 @@ Spec: TS §3.1 (agent package), §3.7 (agent units and the D-Bus policy), §8.6 
   - enable and start `cmax-helper.socket` (on for every host, owner decision 2026-11-15) and `--no-enable` for `cmax-helper.service`, which its socket starts;
   - enable and start `bitscan-capread.socket` (on for every host, owner decision 2026-11-16) and `--no-enable` for `bitscan-capread.service`, which its socket starts;
   - the helper sockets come before `bitscan-agent.service` in `debian/rules`, so they start first and the agent's first heartbeat reports them.
-- Install inputs come from debconf (preseedable: `bitscan/manager_url`, `bitscan/enrol_token`, optional `bitscan/ca_file` and `bitscan/manager_spki_sha256`) or a root-only `/etc/bitscan/install.env` (0600), which `postinst` deletes. Never from command-line environment variables.
+- Install inputs come from debconf (preseedable: `bitscan/manager_url`, `bitscan/enrol_token`, optional `bitscan/ca_file` and `bitscan/manager_spki_sha256`; the manager may be a bare address with an optional port, default 8443) or a root-only `/etc/bitscan/install.env` (0600), which `postinst` deletes. Never from command-line environment variables.
 - `bitscan/enrol_token` is a `password`-type debconf question; `postinst` clears it after use (`db_set bitscan/enrol_token ""`).
 - `postinst` on first install:
   1. Creates system users `bitscan` and `bitscan-runner`, with no shell and no home.

@@ -170,9 +170,16 @@ def _mutate(path: str, value: Any) -> str:
     ("path", "value"),
     [
         ("clusters.0.cluster.certificate-authority", "/etc/ca.crt"),
+        # Kubernetes clients refuse a CA together with skipping verification
         ("clusters.0.cluster.insecure-skip-tls-verify", True),
+        ("clusters.0.cluster.insecure-skip-tls-verify", "true"),
+        ("clusters.0.cluster.insecure-skip-tls-verify", None),
+        ("users.0.user.insecure-skip-tls-verify", True),
         ("clusters.0.cluster.server", "http://10.0.0.1:6443"),
         ("clusters.0.cluster.server", "https://u:p@10.0.0.1:6443"),
+        ("clusters.0.cluster.server", "https://[bad"),
+        ("clusters.0.cluster.server", "https://10.0.0.1:99999"),
+        ("clusters.0.cluster.server", "https://10.0.0.1:0"),
         ("clusters.0.cluster.proxy-url", "http://proxy"),
         ("current-context", "other"),
         ("preferences2", {}),
@@ -183,6 +190,28 @@ def test_cluster_and_document_rules(env: Env, path: str, value: Any) -> None:
     assert upload(env, tok, content=_mutate(path, value)).status_code == 422
 
 
+@pytest.mark.parametrize(("skip", "with_ca"), [(True, False), (False, True)])
+def test_skipping_tls_verification_is_allowed(
+    env: Env, skip: bool, with_ca: bool
+) -> None:
+    """Owner decision 2026-12-26 (TS §6.2); the file is stored unchanged."""
+    _, tok = env.admin()
+    doc = config()
+    cluster = doc["clusters"][0]["cluster"]
+    cluster["insecure-skip-tls-verify"] = skip
+    if not with_ca:
+        del cluster["certificate-authority-data"]
+    r = upload(env, tok, content=text(doc))
+    assert r.status_code == 201, r.text
+    sealed = base64.urlsafe_b64decode(
+        stored(env, r.json()["kubeconfig_id"])["content_enc"][len("bitscan:v1:") :]
+    )
+    plain = AESGCM(TEST_KEY_BYTES).decrypt(
+        sealed[:12], sealed[12:], b"bitscan-manager:v1"
+    )
+    assert plain.decode() == text(doc)
+
+
 def test_two_contexts_and_yaml_tricks_are_refused(env: Env) -> None:
     _, tok = env.admin()
     doc = config()
@@ -190,6 +219,9 @@ def test_two_contexts_and_yaml_tricks_are_refused(env: Env) -> None:
         {"name": "b", "context": {"cluster": "gpu-a", "user": "admin"}}
     )
     assert upload(env, tok, content=text(doc)).status_code == 422
+    mixed = "1: a\nzz: b\n"
+    assert upload(env, tok, content=mixed).status_code == 422
+    assert upload(env, tok, content="[" * 3000 + "]" * 3000).status_code == 422
     aliases = "a: &x [1]\nb: *x\n"
     assert upload(env, tok, content=aliases).status_code == 422
     assert upload(env, tok, content="!!python/object:os.system x").status_code == 422

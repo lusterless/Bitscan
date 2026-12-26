@@ -40,6 +40,9 @@ jobs:
       - name: Package metadata (control, rules flags, changelog, copyright, install)
         run: python deploy/tests/check_debian_meta.py
 
+      - name: Address, self-signed certificate and sink checks of the scripts
+        run: bash deploy/tests/test_connect_by_ip.sh
+
   # Reproducibility (TS 3.1): two builds in separate VMs, from clones at
   # different absolute paths, on the same runner image. dpkg defaults differ
   # between Ubuntu releases, so both builds use ubuntu-24.04.

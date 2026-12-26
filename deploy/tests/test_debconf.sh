@@ -183,7 +183,7 @@ newdb probe_neg
 loadtemplates
 DEBCONF_PACKAGE=bitscan-agent DEBIAN_FRONTEND=teletype \
     timeout 30 script -qec "sh $CONFIG configure" /dev/null </dev/null >"$W/neg.out" 2>&1
-grep -q 'Bitscan manager URL:' "$W/neg.out" && grep -q 'Bitscan enrolment token:' "$W/neg.out"
+grep -q 'Bitscan manager address:' "$W/neg.out" && grep -q 'Bitscan enrolment token:' "$W/neg.out"
 ok $? "negative control: without a preseed the URL and token prompts are shown"
 newdb probe_pos
 preseed
@@ -192,7 +192,7 @@ DEBCONF_PACKAGE=bitscan-agent DEBIAN_FRONTEND=teletype \
     timeout 30 script -qec "sh $CONFIG configure" /dev/null </dev/null >"$W/pos.out" 2>&1
 pos_rc=$?
 [ "$pos_rc" = 0 ]; ok $? "preseeded teletype configure exits 0 (rc $pos_rc)"
-! grep -q -E 'Bitscan manager URL:|Bitscan enrolment token:|CA bundle for|Pin of the manager' "$W/pos.out"
+! grep -q -E 'Bitscan manager address:|Bitscan enrolment token:|CA bundle for|Pin of the manager' "$W/pos.out"
 ok $? "preseeded: no question is shown (output: $(tr -d '\r' <"$W/pos.out" | head -c 120))"
 
 echo "== CHK-M4-121 templates first, then preseed (re-preseed), token still only in passwords.dat"

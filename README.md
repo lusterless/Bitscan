@@ -96,10 +96,12 @@ The commands below use the script. Each script mode runs the matching runbook se
 | You need | Details |
 |---|---|
 | Manager host | Ubuntu 24.04, amd64, systemd, NTP-synced (`timedatectl` shows `System clock synchronized: yes`). It ships Python 3.12 and PostgreSQL 16. Ubuntu 22.04 cannot be a manager host. |
-| DNS name | For example `mgr.example`. Agents and browsers connect to TCP **8443**, so open it to them. |
+| Manager address | An IP address or DNS name. Agents and browsers connect to TCP **8443**, so open it to them. No CA or DNS name is needed. |
 | Audit sink | A host that receives every audit entry: `syslog+tls://sink.example:6514` or an HTTPS intake. |
 | Agent hosts | Ubuntu 22.04 or 24.04, amd64, cgroup v2 (`stat -fc %T /sys/fs/cgroup` prints `cgroup2fs`), NTP-synced, outbound HTTPS to the manager. |
 | Admin workstation | `openssl`, and a browser plus an authenticator app for TOTP. |
+
+> **The steps below, without a CA, need release 0.8.0 or later.** Release 0.7.0 accepts only certificates that verify against a CA: with it, make the certificates in step 2 and pass the `--ca` and `--sink-ca` options. The setup script stops if the files are too old for the options.
 
 ### 1. Download and verify the release
 
@@ -116,9 +118,11 @@ sha256sum -c --ignore-missing SHA256SUMS     # every file must say OK
 
 There is no signed APT repository, so this check is the only verification.
 
-### 2. Make the certificates
+### 2. Certificates (optional)
 
-The manager serves HTTPS only. Use a certificate from your organisation's CA, or make a lab CA **on your workstation, not on a Bitscan host**:
+**Skip this step for the simple setup.** All connections use TLS, but no CA is needed: the manager and the sink make self-signed certificates, and the manager and agents record the key they meet on their first connection and accept no other later. Browsers show a warning for a self-signed certificate.
+
+For a web UI without a browser warning, use a certificate from your organisation's CA, or make a lab CA **on your workstation, not on a Bitscan host**:
 
 ```sh
 deploy/scripts/bitscan-setup.sh ca --dir lab mgr.example sink.example
@@ -131,12 +135,10 @@ This writes `manager-ca.pem`, `manager-ca.key` (keep it off every Bitscan host) 
 On the sink host (Ubuntu 24.04), as root. Skip this if you use an HTTPS intake.
 
 ```sh
-sudo deploy/scripts/bitscan-setup.sh sink \
-    --cert sink.example.crt --key sink.example.key --ca manager-ca.pem \
-    --allow <manager address>
+sudo deploy/scripts/bitscan-setup.sh sink --name <sink address> --allow <manager address>
 ```
 
-It installs rsyslog with TLS on TCP 6514, writes entries to `/var/log/bitscan-audit.log` and allows only the manager's address.
+It installs rsyslog with TLS on TCP 6514, writes entries to `/var/log/bitscan-audit.log` and allows only the manager's address. To use a certificate from step 2, add `--cert`, `--key` and `--ca`.
 
 ### 4. Install the manager
 
@@ -144,10 +146,11 @@ On the manager host, as root, with the release files in `release/`:
 
 ```sh
 sudo deploy/scripts/bitscan-setup.sh manager \
-    --name mgr.example --cert mgr.example.crt --key mgr.example.key --ca manager-ca.pem \
-    --sink syslog+tls://sink.example:6514 --sink-ca manager-ca.pem \
+    --name <manager address> --sink syslog+tls://<sink address>:6514 \
     --release-dir release/ --admin alice
 ```
+
+To use certificates from step 2, add `--cert`, `--key` and `--ca` for the manager, and `--sink-ca` for the sink.
 
 What it does, in order:
 
@@ -169,14 +172,14 @@ flowchart LR
 Check that the manager is up:
 
 ```sh
-curl --cacert manager-ca.pem https://mgr.example:8443/readyz     # {"status":"ok"}
+sudo curl --cacert /etc/bitscan/secrets/tls.crt https://<manager address>:8443/readyz     # {"status":"ok"}
 ```
 
 A 503 names the failed check: `db`, `migrations` or `system_schedule`. Details: `sudo journalctl -u bitscan-manager`.
 
 ### 5. Sign in and enrol TOTP
 
-1. Open `https://mgr.example:8443/` in a browser that trusts the manager's certificate (with a lab CA, add `manager-ca.pem` to the browser).
+1. Open `https://<manager address>:8443/`. With a self-signed certificate the browser warns: check that you are on the right address, then continue. With a lab CA, add `manager-ca.pem` to the browser first.
 2. Sign in as the admin. You see only the TOTP page.
 3. Press **Start**, scan the QR code with an authenticator app, enter a code and press **Confirm**.
 
@@ -198,12 +201,10 @@ Sensitive actions (approving hosts, creating tokens, managing users) need this T
 On each agent host, as root, with `bitscan-agent_0.7.0-1_amd64.deb` and `SHA256SUMS` in `release/`:
 
 ```sh
-sudo deploy/scripts/bitscan-setup.sh agent \
-    --manager-url https://mgr.example:8443 --release-dir release/ \
-    --ca manager-ca.pem
+sudo deploy/scripts/bitscan-setup.sh agent --host <manager address> --release-dir release/
 ```
 
-It checks the host and the manager's TLS, verifies the `.deb`, and installs it. The token is asked at a **hidden prompt**. Options: `--pin <64-hex>` pins the manager's key (recommended), `--token-file FILE` reads the token from a file you then delete, `--manager-ip ADDR` adds an `/etc/hosts` line if the name does not resolve.
+It checks the host and the manager's TLS, verifies the `.deb`, and installs it. The token is asked at a **hidden prompt**. Options: `--port` if the manager does not use 8443, `--pin <64-hex>` checks the manager's key on the first connection too, `--ca manager-ca.pem` verifies the manager by its CA instead, `--token-file FILE` reads the token from a file you then delete, `--manager-ip ADDR` adds an `/etc/hosts` line if the name does not resolve.
 
 > Hosts cloned from one image share `/etc/machine-id` and enrol as a re-enrolment of the first. Regenerate it on each clone **before** installing, and never install the agent in the template image ([`agent-install.md`](deploy/runbooks/agent-install.md) section 1).
 

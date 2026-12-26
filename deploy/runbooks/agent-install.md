@@ -24,21 +24,22 @@ The `bitscan-agent` package installs two services, `bitscan-agent` and `bitscan-
 
   Install the agent after cloning, never in the template image. A cloned agent token used with a different machine id gets 401 and the manager revokes it.
 - **Enrolment token:** an admin creates a `bse_` enrolment token in the manager. Use one single-use token per host where you can. For a scripted install across many hosts, set `max_uses` to the number of hosts, a short expiry and `allowed_cidrs`. Leave `auto_approve` off unless you need it; a token with `auto_approve` or more than 100 uses raises an alert.
-- **Private manager CA:** if the manager's certificate is not signed by a CA in the system store, copy that CA certificate (that CA only, not a bundle) to the host under `/etc`, readable by every user. Do not keep it under `/home`, `/root`, `/run/user` or `/tmp`: the install accepts such a path, but the agent service cannot see those folders, so it fails to start and keeps restarting.
+- **Trusting the manager:** nothing to prepare. The agent needs only the manager's address. It records the manager's key on its first connection, while it enrols, and accepts no other key later (from 0.8.0; older agents need the CA file unless the certificate is publicly trusted). Whoever could intercept that first connection would control the host, so on a network you do not trust, set the key pin or the CA file below.
+- **CA file (optional):** to verify the manager by a private CA instead, copy that CA certificate (that CA only, not a bundle) to the host under `/etc`, readable by every user. Do not keep it under `/home`, `/root`, `/run/user` or `/tmp`: the install accepts such a path, but the agent service cannot see those folders, so it fails to start and keeps restarting.
 
   ```sh
   sudo install -d -m 0755 /etc/bitscan
   sudo install -m 0644 manager-ca.pem /etc/bitscan/ca.pem
   ```
 
-- **Key pin (recommended):** the pin is the SHA-256 of the manager certificate's public key (DER `SubjectPublicKeyInfo` of the leaf certificate), as 64 hexadecimal characters. Compute it **on the manager host**, from the certificate it serves, not over the network:
+- **Key pin (optional):** the pin is the SHA-256 of the manager certificate's public key (DER `SubjectPublicKeyInfo` of the leaf certificate), as 64 hexadecimal characters. Compute it **on the manager host**, from the certificate it serves, not over the network:
 
   ```sh
   sudo openssl x509 -in /etc/bitscan/secrets/tls.crt -noout -pubkey |
       openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1
   ```
 
-  `openssl x509` reads the first certificate in the file, which must be the manager's own (leaf) certificate. The pin is checked in addition to normal certificate verification, never instead of it. Without a pin, anyone holding a publicly trusted certificate for the manager's host name could impersonate the manager to the agent. Keep the same key when you renew the certificate, and the pin stays valid. Pinning is optional.
+  `openssl x509` reads the first certificate in the file, which must be the manager's own (leaf) certificate. With a pin, the first connection is checked too. Without a CA file the pin alone decides; with one, both must match. Keep the same key when you renew the certificate, and the pin stays valid.
 
 ## 2. Check the package
 
@@ -54,11 +55,19 @@ It must print `bitscan-agent_<version>_amd64.deb: OK`. Stop if it does not, if a
 
 ## 3. Install
 
+**Quickest way:** `bitscan-setup.sh` (in `deploy/scripts/`) checks the host, the manager and the package, asks for the enrolment token at a hidden prompt and installs. Put it in a folder with the `.deb` and `SHA256SUMS`:
+
+```sh
+sudo ./bitscan-setup.sh agent --host 10.0.0.5 --release-dir .
+```
+
+Add `--port` if the manager does not use 8443. It prints the manager's key: compare it with the one shown when the manager was installed. The rest of this section is the same install by hand.
+
 Give the install inputs in **one** of three ways. Never pass them as command-line environment variables: they end up in shell history and process lists, and the package ignores them.
 
 | Input | debconf question | `install.env` key | Required |
 | --- | --- | --- | --- |
-| Manager URL (`https://` only) | `bitscan/manager_url` | `MANAGER_URL` | yes |
+| Manager address: `10.0.0.5`, `10.0.0.5:9443` (default port 8443) or an `https://` URL | `bitscan/manager_url` | `MANAGER_URL` | yes |
 | Enrolment token (`bse_…`) | `bitscan/enrol_token` | `ENROL_TOKEN` | yes |
 | CA file (absolute path the `bitscan` user can read) | `bitscan/ca_file` | `CA_FILE` | no |
 | Key pin (64 hexadecimal characters) | `bitscan/manager_spki_sha256` | `MANAGER_SPKI_SHA256` | no |
@@ -75,7 +84,7 @@ sudoedit /root/bitscan.preseed
 Content (the token question is a `password` question, so debconf keeps it only in its root-only `passwords.dat`):
 
 ```text
-bitscan-agent bitscan/manager_url string https://mgr.example:8443
+bitscan-agent bitscan/manager_url string 10.0.0.5
 bitscan-agent bitscan/enrol_token password bse_REPLACE_WITH_THE_ENROLMENT_TOKEN
 # Optional, for a private CA and a key pin:
 # bitscan-agent bitscan/ca_file string /etc/bitscan/ca.pem
@@ -119,7 +128,7 @@ sudoedit /etc/bitscan/install.env
 ```
 
 ```text
-MANAGER_URL=https://mgr.example:8443
+MANAGER_URL=10.0.0.5
 ENROL_TOKEN=bse_REPLACE_WITH_THE_ENROLMENT_TOKEN
 # CA_FILE=/etc/bitscan/ca.pem
 # MANAGER_SPKI_SHA256=<64 hexadecimal characters>
@@ -152,7 +161,7 @@ A missing or invalid input stops the install with one line starting `bitscan-age
 | Message (after `bitscan-agent:`) | Fix |
 | --- | --- |
 | `the manager URL is missing; …` / `the enrolment token is missing; …` | Preseed the question named in the line, or write `install.env` |
-| `the manager URL must be an https:// URL with a host` | Use `https://host[:port]`, no spaces or quotes |
+| `the manager must be an address, address:port or an https:// URL with a host` | Use for example `10.0.0.5`, `10.0.0.5:9443` or `https://host[:port]`, no spaces or quotes |
 | `the enrolment token must be a bse_ enrolment token` | Copy the full `bse_` token from the manager |
 | `the CA file must be an absolute path the bitscan user can read` | Absolute path under `/etc` to a regular file with mode 0644 in readable folders (section 1) |
 | `the manager key pin must be empty or 64 hexadecimal characters` | Recompute the pin (section 1) |
@@ -196,6 +205,10 @@ Re-enrol when the agent log says the host must be re-enrolled (its token was rev
 The package writes the new `enroll.token`, clears the token from debconf and restarts the agent, which enrols again; `agent.yaml` is not changed. A re-enrolment onto the same machine id is always held for admin approval, even with `auto_approve`; on approval the host keeps its history and the old token is revoked.
 
 To change the CA file or the key pin of an installed host, edit `/etc/bitscan/agent.yaml` as root (`sudoedit /etc/bitscan/agent.yaml`; keep the owner `root:bitscan` and mode 0640), then run `sudo systemctl restart bitscan-agent`. `dpkg-reconfigure` does not ask these questions.
+
+**If the manager's key changed**, the agent logs `the manager's key is not the one recorded at enrolment` and sends nothing. If you changed the key on purpose, set `manager_spki_sha256` in `agent.yaml` to the new key as above. If you did not, treat it as an attack until you know why. Re-enrolling does not clear the recorded key.
+
+**If the manager address was wrong at install** and the host has never enrolled, correct `manager_url` in `agent.yaml` and restart the agent: it then records the key of the right manager. The agent keeps it in `/var/lib/bitscan-agent/manager_key.sha256`.
 
 To move agents from the manager's host name to its IP addresses (`manager_url`), follow [`manager-by-ip.md`](manager-by-ip.md).
 

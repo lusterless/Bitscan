@@ -6,7 +6,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -65,7 +67,12 @@ func run() int {
 	if err != nil {
 		return refuse(log, err)
 	}
-	tlsCfg, err := transport.NewTLSConfig(cfg.CAFile, cfg.ManagerSPKISHA256, "")
+	store, err := state.Open(cfg.StateDir)
+	if err != nil {
+		return refuse(log, err)
+	}
+	defer func() { _ = store.Close() }()
+	tlsCfg, err := managerTLS(cfg, store, log)
 	if err != nil {
 		return refuse(log, err)
 	}
@@ -73,11 +80,6 @@ func run() int {
 	if err != nil {
 		return refuse(log, err)
 	}
-	store, err := state.Open(cfg.StateDir)
-	if err != nil {
-		return refuse(log, err)
-	}
-	defer func() { _ = store.Close() }()
 	clock := schedule.RealClock{}
 	seen, err := store.LoadSeen(clock.Now)
 	if err != nil {
@@ -153,6 +155,19 @@ func run() int {
 		log.Warn("shutdown: work still in flight after 5 s; exiting")
 	}
 	return 0
+}
+
+// managerTLS picks how the manager is trusted (TS §3.2 Transport): by its CA
+// when ca_file is set, otherwise by its key, which is recorded on the first
+// connection while enroll.token exists.
+func managerTLS(cfg config.Config, store *state.Store, log *slog.Logger) (*tls.Config, error) {
+	if cfg.CAFile != "" {
+		return transport.NewTLSConfig(cfg.CAFile, cfg.ManagerSPKISHA256, "")
+	}
+	_, enrolErr := store.EnrolToken()
+	_, tokenErr := store.Token()
+	host := transport.HostState{Enrolling: enrolErr == nil, Enrolled: !errors.Is(tokenErr, fs.ErrNotExist)}
+	return transport.NewFirstUseConfig(cfg.ManagerURL, cfg.ManagerSPKISHA256, store, host, log)
 }
 
 // refuse logs one start-up refusal and returns exit code 1. The error texts

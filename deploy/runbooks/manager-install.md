@@ -20,7 +20,20 @@ This runbook installs one manager on a fresh host: what it depends on (its TLS c
 
 ### 1.1 Manager TLS certificate
 
-The manager serves HTTPS only, with one server certificate. Agents and browsers check it against the name they connect to.
+The manager serves HTTPS only, with one server certificate. Choose one of three:
+
+- **Self-signed (simplest).** Agents need only the manager's IP address: they record its key when they enrol. Browsers show a warning until they trust the certificate. `bitscan-setup.sh manager` makes this certificate when you give no `--cert`. By hand, for the manager's own address:
+
+  ```sh
+  (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+      -keyout manager.key -out manager.crt -days 3650 -subj "/CN=bitscan-manager" \
+      -addext "subjectAltName=IP:10.0.0.5" -addext "basicConstraints=critical,CA:FALSE" \
+      -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth")
+  cp manager.crt manager-ca.pem    # for the curl check in section 9
+  ```
+
+  Keep the key when you renew: agents that recorded it refuse any other.
+- **From your organisation's CA**, or **from a private CA**, as below. Browsers that trust the CA show no warning.
 
 **From your organisation's CA.** Create the key and a certificate request on the manager host, then send `manager.csr` to the CA:
 
@@ -37,7 +50,7 @@ cmp <(openssl x509 -in manager.crt -noout -pubkey) <(openssl pkey -in manager.ke
 openssl verify -untrusted manager.crt manager.crt
 ```
 
-The names must be the ones agents use, and `cmp` must print nothing (the certificate matches the key). `openssl verify` must print `manager.crt: OK`. If your CA isn't in the system store, add `-CAfile` with its root certificate. Save that root certificate as `manager-ca.pem`: agents need it (below), and section 9 uses it.
+The names must be the ones browsers use, and agents that verify by CA, and `cmp` must print nothing (the certificate matches the key). `openssl verify` must print `manager.crt: OK`. If your CA isn't in the system store, add `-CAfile` with its root certificate. Save that root certificate as `manager-ca.pem`: section 9 uses it, and agents can use it (below).
 
 **From a private CA, for a lab.** On an admin workstation, not on the manager host, create a CA and issue certificates with it. The `issue` function makes a key and a certificate for one DNS name. Use it for the manager, and for the audit sink if you follow section 1.2:
 
@@ -59,7 +72,7 @@ mv mgr.example.key manager.key
 
 Copy `manager.crt`, `manager.key` and `manager-ca.pem` to the manager host, and delete the key's copy from the workstation once section 5 is done. Keep `manager-ca.key` off every Bitscan host.
 
-**What agents need.** With a certificate from a CA in the agents' system store, nothing. With a private CA, give each agent `manager-ca.pem` as `bitscan/ca_file` (`agent-install.md` section 1). Optionally, pin the manager's key with `bitscan/manager_spki_sha256`: the SHA-256 of the DER `SubjectPublicKeyInfo` of the manager's own (leaf) certificate, which is what the agent compares. After section 5, compute it on the manager host:
+**What agents need.** Nothing but the manager's address. With a private CA you can also give each agent `manager-ca.pem` as `bitscan/ca_file` (`agent-install.md` section 1), so that its first connection is verified too. Optionally, pin the manager's key with `bitscan/manager_spki_sha256`: the SHA-256 of the DER `SubjectPublicKeyInfo` of the manager's own (leaf) certificate, which is what the agent compares. After section 5, compute it on the manager host:
 
 ```sh
 sudo openssl x509 -in /etc/bitscan/secrets/tls.crt -noout -pubkey |
@@ -75,7 +88,15 @@ The manager sends every audit entry to `BITSCAN_AUDIT_SINK`, which takes one of 
 - `https://host[:port]/path` (preferred): one JSON `POST` per entry, and a `2xx` acknowledges exactly that entry. Use an HTTPS intake of your log platform that accepts this. The manager sends no credentials, so allow only the manager's address to post.
 - `syslog+tls://host[:port]` (default port 6514): one RFC 5424 message per entry over TLS, with RFC 5425 framing. Syslog has no acknowledgement, so watch the receiver for gaps in `audit_id`.
 
-In both forms the manager checks the receiver's certificate against the manager host's system CA store, and the host name in the URL must be in the certificate. If a private CA signed the sink's certificate, add that CA (PEM) on the manager host:
+**No CA is needed.** The connection always uses TLS. On its first connection the manager checks the receiver's certificate against the system CA store. If it does not verify, for example because it is self-signed, the manager records the receiver's key, logs it and accepts no other key later. The choice is in `/var/lib/bitscan/audit-queue/sink-trust`. If you change the receiver's key on purpose, empty that file and restart the manager: `sudo truncate -s 0 /var/lib/bitscan/audit-queue/sink-trust && sudo systemctl restart bitscan-manager`. A manager upgraded from 0.7.0 or earlier keeps requiring a certificate that verifies; to move it to a self-signed receiver at the same address, create the file empty: `sudo install -o bitscan-manager -g bitscan-manager -m 0600 /dev/null /var/lib/bitscan/audit-queue/sink-trust`.
+
+The quickest receiver is the setup script, on its own Ubuntu 24.04 host. It makes a self-signed certificate:
+
+```sh
+sudo ./bitscan-setup.sh sink --name <sink address> --allow <manager address>
+```
+
+Optionally, to verify the first connection too, use a certificate from a private CA for the name in the URL and add that CA (PEM) on the manager host before the first start:
 
 ```sh
 sudo install -o root -g root -m 0644 sink-ca.pem /usr/local/share/ca-certificates/bitscan-audit-sink-ca.crt
@@ -84,7 +105,7 @@ sudo update-ca-certificates
 
 The manager presents no client certificate.
 
-**Example: an rsyslog receiver** on its own Ubuntu 24.04 host, `sink.example`, that writes every entry to `/var/log/bitscan-audit.log`. It needs a certificate for `sink.example` (for a lab, `issue sink.example` in section 1.1) and the CA that signed it, here the lab's `manager-ca.pem`. On the sink host:
+**Example: an rsyslog receiver** on its own Ubuntu 24.04 host, `sink.example`, that writes every entry to `/var/log/bitscan-audit.log`. This is the same setup by hand, with a certificate for `sink.example` (for a lab, `issue sink.example` in section 1.1) and the CA that signed it, here the lab's `manager-ca.pem`. With a self-signed certificate, use the certificate itself as `ca.pem`. On the sink host:
 
 ```sh
 sudo apt install rsyslog rsyslog-gnutls
@@ -129,7 +150,7 @@ sudo ss -ltn 'sport = :6514'
 openssl s_client -connect sink.example:6514 -verify_hostname sink.example -verify_return_error -brief </dev/null
 ```
 
-It must print `Verification: OK`. In section 5, set `BITSCAN_AUDIT_SINK=syslog+tls://sink.example:6514`. Section 10 checks that an entry arrives.
+It must print `Verification: OK`, or a verification error for a self-signed certificate, which is fine. In section 5, set `BITSCAN_AUDIT_SINK=syslog+tls://sink.example:6514`. Section 10 checks that an entry arrives.
 
 **If the sink is down**, the manager keeps working. Entries queue on disk in `/var/lib/bitscan/audit-queue/` and an `audit_sink_unreachable` alert is written at once. After 15 minutes of outage, sensitive actions answer 503 until the queue has drained. These are approving or rejecting enrolments, revoking agents, rebuilding, re-evaluating, and managing users, enrolment tokens and settings. Keep the sink as available as the manager.
 
@@ -227,7 +248,7 @@ psql -X "host=127.0.0.1 dbname=bitscan user=bitscan_app sslmode=disable"
 
 It must fail with `pg_hba.conf rejects connection … no encryption`. Repeat with `user=bitscan_retention` and `user=bitscan_migrate`.
 
-**Database on another host.** Use the same Bootstrap, passwords and `pg_hba.conf` lines there, with the manager's address (`<manager address>/32`) instead of `127.0.0.1/32`. Also give PostgreSQL a certificate for its host name signed by a CA you control (`ssl_cert_file`, `ssl_key_file`), and set `listen_addresses` to the address the manager uses. The manager then verifies that certificate (section 5). Accept connections only from the manager host.
+**Database on another host.** Use the same Bootstrap, passwords and `pg_hba.conf` lines there, with the manager's address (`<manager address>/32`) instead of `127.0.0.1/32`. Set `listen_addresses` to the address the manager uses. The connection is encrypted with PostgreSQL's own self-signed certificate and `sslmode=require`; no CA is needed. Optionally, give PostgreSQL a certificate signed by a CA you control (`ssl_cert_file`, `ssl_key_file`), so that the manager can verify the server (section 5). Accept connections only from the manager host.
 
 ## 4. User and folders
 
@@ -276,7 +297,7 @@ Never put a DSN, password or token in this file, and never set a `BITSCAN_*_FILE
 
 Each DSN uses a TCP address, because a Unix-socket connection doesn't use TLS. `sslmode=require` encrypts the loopback connection without checking the self-signed certificate.
 
-For a database on another host, verify its certificate instead. Copy the CA that signed it (a public certificate, not a secret) to `/etc/bitscan/postgres-ca.pem`:
+For a database on another host, use its address as `host=`, with the same `sslmode=require`. That encrypts the connection but does not prove which server answered. To check that too (optional), copy the CA that signed it (a public certificate, not a secret) to `/etc/bitscan/postgres-ca.pem`:
 
 ```sh
 sudo install -o root -g root -m 0644 postgres-ca.pem /etc/bitscan/postgres-ca.pem

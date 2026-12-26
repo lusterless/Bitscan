@@ -1,8 +1,9 @@
 Template: bitscan/manager_url
 Type: string
-Description: Bitscan manager URL:
- HTTPS address of the Bitscan manager, for example
- https://mgr.example:8443. Plain HTTP is refused.
+Description: Bitscan manager address:
+ IP address or host name of the Bitscan manager, with an optional port
+ (default 8443), for example 10.0.0.5 or 10.0.0.5:9443. A full URL such as
+ https://mgr.example:8443 also works. Plain HTTP is refused.
 
 Template: bitscan/enrol_token
 Type: password
@@ -15,11 +16,12 @@ Template: bitscan/ca_file
 Type: string
 Description: CA bundle for the manager certificate (optional):
  Path to the CA bundle that signed the manager's certificate, for a
- private manager. Leave it empty to use the system CA store.
+ private manager. Leave it empty if you have none: the agent then records
+ the manager's key on its first connection and accepts no other key later.
 
 Template: bitscan/manager_spki_sha256
 Type: string
 Description: Pin of the manager public key (optional):
  SHA-256 of the DER SubjectPublicKeyInfo of the manager's certificate, as
- 64 hexadecimal characters. The pin is checked in addition to the
- certificate chain. Leave it empty for no pin.
+ 64 hexadecimal characters. With a pin the first connection is checked
+ too. Leave it empty for no pin.

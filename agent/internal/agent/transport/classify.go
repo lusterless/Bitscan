@@ -88,6 +88,7 @@ func IsVerifyError(err error) bool {
 	var ua x509.UnknownAuthorityError
 	var hn x509.HostnameError
 	var ci x509.CertificateInvalidError
-	return errors.Is(err, ErrPinMismatch) || errors.As(err, &cv) || errors.As(err, &ua) ||
+	return errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrManagerKeyChanged) ||
+		errors.Is(err, ErrManagerUntrusted) || errors.As(err, &cv) || errors.As(err, &ua) ||
 		errors.As(err, &hn) || errors.As(err, &ci)
 }

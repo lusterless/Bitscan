@@ -33,7 +33,7 @@ const (
 // only until a heartbeat response gives the manager's values.
 type Config struct {
 	ManagerURL         string
-	CAFile             string // empty: the system CA store
+	CAFile             string // empty: the manager is trusted by key (TS §3.2)
 	ManagerSPKISHA256  string // empty, or 64 lowercase hex characters (#79)
 	StateDir           string
 	HeartbeatSeconds   int

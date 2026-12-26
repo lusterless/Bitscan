@@ -101,6 +101,16 @@ linters:
         linters:
           - gosec
         text: G204
+      # Owner decision 2026-12-26 (TS §3.2): without ca_file the manager is
+      # trusted by its key, checked in VerifyConnection. Only this one file.
+      - path: ^internal/agent/transport/firstuse\.go$
+        linters:
+          - forbidigo
+        text: never skip manager certificate verification
+      - path: ^internal/agent/transport/firstuse\.go$
+        linters:
+          - gosec
+        text: G402
       # Where processes may start (REQ-256). command_linux.go is the Linux half
       # of the inventory command runner (TASK-094); it starts nothing itself.
       - path: ^internal/(inventory/command(_linux)?|runner/spawn_linux|capread/serve_linux)\.go$

@@ -766,6 +766,9 @@ sub_invalid() {
     invalid_case url_space "https://mgr.example/a b" "$tok" "" "" "$U"
     invalid_case url_quote "https://mgr.example/a'b" "$tok" "" "" "$U"
     invalid_case url_ftp "ftp://mgr.example" "$tok" "" "" "$U"
+    invalid_case addr_port0 "10.0.0.5:0" "$tok" "" "" "$U"
+    invalid_case addr_port_big "10.0.0.5:65536" "$tok" "" "" "$U"
+    invalid_case addr_path "10.0.0.5/x" "$tok" "" "" "$U"
     invalid_case token_bsa "$URL" "bsa_${tok#bse_}" "" "" "$T"
     invalid_case token_42 "$URL" "${tok%A}" "" "" "$T"
     invalid_case token_44 "$URL" "${tok}A" "" "" "$T"
@@ -783,6 +786,12 @@ sub_invalid() {
     invalid_case pin_65 "$URL" "$tok" "" "${PIN}0" "$P"
     invalid_case pin_nonhex "$URL" "$tok" "" "${PIN%f}g" "$P"
     invalid_case pin_colons "$URL" "$tok" "" "01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab" "$P"
+    # a bare address is enough: no CA, no pin, port 8443 (TS 3.1)
+    reset_host
+    preseed "10.0.0.5" "$tok" "" ""
+    install_deb addr_ok
+    is "$AI_RC" 0 "accepted: a bare IP address without a CA file or a pin"
+    grep -qxF "manager_url: 'https://10.0.0.5:8443'" /etc/bitscan/agent.yaml; ok $? "agent.yaml has https and the default port"
     # accepted boundaries
     reset_host
     write_ca /etc/ssl/m4b-ca.pem

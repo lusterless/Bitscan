@@ -1,6 +1,7 @@
 // Package state keeps the agent's files in /var/lib/bitscan-agent (TS §3.1,
 // §3.2 steps 3–4): agent_id (0644), token (0600), token.json (0600, the
-// token's issued_at and expires_at), enroll.token (read, then deleted) and
+// token's issued_at and expires_at), enroll.token (read, then deleted),
+// manager_key.sha256 (0600, the manager key recorded on first use) and
 // seen_jobs.json (0600). Every write is atomic: temporary file, fsync, rename,
 // fsync of the directory. All access goes through os.Root, so no path or
 // symlink can lead outside the directory.
@@ -26,6 +27,7 @@ const (
 	fileToken      = "token"
 	fileTokenTimes = "token.json"
 	fileEnrolToken = "enroll.token"
+	fileManagerKey = "manager_key.sha256"
 )
 
 // Store is the open state directory. It is safe for concurrent use.
@@ -119,6 +121,23 @@ func (s *Store) EnrolToken() (string, error) {
 		return "", errors.New("state: enroll.token: empty")
 	}
 	return tok, nil
+}
+
+// ManagerKey returns the recorded SHA-256 of the manager's public key, in hex,
+// and the host:port it was recorded at; a missing file gives an error matching
+// fs.ErrNotExist.
+func (s *Store) ManagerKey() (spkiSHA256, address string, err error) {
+	b, err := s.root.ReadFile(fileManagerKey)
+	if err != nil {
+		return "", "", fmt.Errorf("state: read manager_key.sha256: %w", err)
+	}
+	spkiSHA256, address, _ = strings.Cut(strings.TrimSpace(string(b)), " ")
+	return spkiSHA256, address, nil
+}
+
+// SaveManagerKey records the manager's key on first use.
+func (s *Store) SaveManagerKey(spkiSHA256, address string) error {
+	return s.writeFile(fileManagerKey, []byte(spkiSHA256+" "+address+"\n"), 0o600)
 }
 
 // SaveEnrolment writes agent_id, token and token.json, in that order.

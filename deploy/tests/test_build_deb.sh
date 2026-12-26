@@ -318,7 +318,8 @@ sub_flags() {
         local leak; leak=$(strings -n 6 "$W/x/usr/sbin/$b" | grep -E '/(home|root|tmp|var/tmp|opt/go|usr/local/go|mnt)/|m4b-|src-copy|/runner/work|GOROOT=' | head -3)
         [ -z "$leak" ]; ok $? "$b: no build path in the binary ($leak)"
     done
-    strings -n 6 "$W/x/usr/sbin/bitscan-agent" | grep -qxF "$VERSION"; ok $? "bitscan-agent holds the changelog version $VERSION (-X main.version took effect)"
+    # The linker ends the string with a NUL; the byte before it can be anything
+    LC_ALL=C grep -qaP "\Q$VERSION\E\x00" "$W/x/usr/sbin/bitscan-agent"; ok $? "bitscan-agent holds the changelog version $VERSION (-X main.version took effect)"
 }
 
 sub_lintian() {

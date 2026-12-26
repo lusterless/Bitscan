@@ -2,8 +2,9 @@
 
 syslog+tls://host[:port] sends one RFC 5424 message per entry with RFC 5425
 octet-counted framing. https://... POSTs one entry per request as a JSON object;
-a 2xx acknowledges exactly that entry. Both verify the sink's certificate
-against the system CA store with TLS 1.2 or later. Plain transports are refused
+a 2xx acknowledges exactly that entry. Both use TLS 1.2 or later and check the
+sink as sink_trust.py describes; without a trust file, against the system CA
+store only. Plain transports are refused
 when the transport is built. No error message holds entry content.
 """
 
@@ -14,12 +15,14 @@ import ssl
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any, Final, Protocol
 from urllib.parse import urlsplit
 
 import httpx
 
 from bitscan_manager.config.startup import ConfigError
+from bitscan_manager.services.audit.sink_trust import SinkTlsContext
 
 SYSLOG_TLS_PORT: Final = 6514  # RFC 5425
 APP_NAME: Final = "bitscan-manager"
@@ -188,7 +191,11 @@ class HttpsTransport:
 
 
 def transport_from_url(
-    value: str, *, timeout_s: float = 5.0, ssl_context: ssl.SSLContext | None = None
+    value: str,
+    *,
+    timeout_s: float = 5.0,
+    ssl_context: ssl.SSLContext | None = None,
+    trust_file: Path | None = None,
 ) -> SinkTransport:
     """Build the transport for a BITSCAN_AUDIT_SINK value. Errors name the
     variable only, never the value. ssl_context exists for tests."""
@@ -203,13 +210,19 @@ def transport_from_url(
     # part of the value) is chained.
     if not parsed:
         raise ConfigError(f"{_VARIABLE} is not a valid URL")
-    context = ssl_context or _tls_context()
     if parts.username is not None or parts.password is not None:
         raise ConfigError(f"{_VARIABLE} must not contain credentials")
     if port is not None and not 1 <= port <= 65535:
         raise ConfigError(f"{_VARIABLE} has an invalid port")
     if not parts.hostname:
         raise ConfigError(f"{_VARIABLE} must name a host")
+    if ssl_context is not None:
+        context = ssl_context
+    elif trust_file is not None:
+        default = 443 if parts.scheme == "https" else SYSLOG_TLS_PORT
+        context = SinkTlsContext(trust_file, parts.hostname, port or default)
+    else:
+        context = _tls_context()
     if parts.scheme == "syslog+tls" and parts.path in ("", "/") and not parts.query:
         return SyslogTlsTransport(
             parts.hostname, port or SYSLOG_TLS_PORT, timeout_s, context

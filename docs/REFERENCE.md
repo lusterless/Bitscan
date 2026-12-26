@@ -200,7 +200,7 @@ The tests run the installed `bitscan-manager` command, so the editable install i
 
 - Prefer `https://`: each entry is one JSON `POST`, and a `2xx` acknowledges exactly that entry.
 - With `syslog+tls://` (RFC 5424 messages, RFC 5425 framing), a frame is counted as delivered when it is written, because syslog has no acknowledgement. Watch the receiver for gaps in `audit_id`.
-- The sink certificate is checked against the system CA store. While the sink is unreachable, entries queue in `/var/lib/bitscan/audit-queue/` and an `audit_sink_unreachable` alert is written. After 15 minutes of outage, sensitive actions are refused until the queue has drained.
+- The sink needs no CA. Its certificate is checked against the system CA store on the first connection; if it does not verify, the manager records its key and accepts no other later (`/var/lib/bitscan/audit-queue/sink-trust`; after an intended change, empty it with `sudo truncate -s 0` and restart the manager). While the sink is unreachable, entries queue in `/var/lib/bitscan/audit-queue/` and an `audit_sink_unreachable` alert is written. After 15 minutes of outage, sensitive actions are refused until the queue has drained.
 
 **Data key** (`BITSCAN_DATA_KEY_FILE`): the manager encrypts TOTP seeds and uploaded kubeconfigs itself with AES-256-GCM, using this key; no external service is involved. Create it once ([`manager-install.md`](../deploy/runbooks/manager-install.md) section 5) and back it up apart from the database backups ([`manager-operations.md`](../deploy/runbooks/manager-operations.md) section 3). If a stored value can't be decrypted (a different key, or a value stored before the switch from OpenBao), the request answers 503 and changes nothing. If the key is lost, every user's TOTP is reset and every kubeconfig uploaded again. There is no key rotation in v1. A manager upgraded from a release that used OpenBao follows the one-time steps in [`manager-operations.md`](../deploy/runbooks/manager-operations.md) section 1.
 
@@ -208,7 +208,7 @@ The tests run the installed `bitscan-manager` command, so the editable install i
 
 ## Web UI
 
-The manager serves the web UI from its own address, for example `https://manager.example:8443/`. The browser must trust the manager's certificate; with a private CA, add the CA to the browser.
+The manager serves the web UI from its own address, for example `https://manager.example:8443/`. With a self-signed certificate the browser shows a warning first. To avoid it, use a certificate the browser trusts; with a private CA, add the CA to the browser.
 
 **Building.** The release wheel already contains the built UI. To build it from a checkout, start from the repository root:
 

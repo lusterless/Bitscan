@@ -4,9 +4,10 @@ owner decision 2026-11-23).
 An admin with a TOTP session uploads, replaces and deletes them. A kubeconfig
 is accepted only with its credentials inline: one context, one cluster with an
 https server, one user with a token or a client certificate and key as data.
-Anything that names a file, runs a program or turns TLS checks off is refused,
-so the scanner never needs the disk. The content is encrypted with the data key
-before it reaches the database and is never returned, logged or audit-logged;
+Anything that names a file or runs a program is refused, so the scanner never
+needs the disk. insecure-skip-tls-verify is allowed (owner, 2026-12-26).
+The content is encrypted with the data key before it reaches the database and is
+never returned, logged or audit-logged;
 the audit log records names, the cluster and the SHA-256 only. Every upload,
 replacement and deletion alerts.
 """
@@ -36,7 +37,10 @@ _TOP: Final = frozenset(
         "preferences",
     }
 )
-_CLUSTER: Final = frozenset({"server", "certificate-authority-data", "tls-server-name"})
+_SKIP_VERIFY: Final = "insecure-skip-tls-verify"  # allowed: owner, 2026-12-26
+_CLUSTER: Final = frozenset(
+    {"server", "certificate-authority-data", "tls-server-name", _SKIP_VERIFY}
+)
 _CONTEXT: Final = frozenset({"cluster", "user", "namespace"})
 _USER: Final = frozenset({"token", "client-certificate-data", "client-key-data"})
 
@@ -79,9 +83,14 @@ def _named(
         extra = set(body) - allowed
         if extra:
             raise KubeconfigInvalid(
-                f"{kind}.{inner} has a field that is not allowed: {sorted(extra)[0]}"
+                f"{kind}.{inner} has a field that is not allowed:"
+                f" {min(map(str, extra))}"
             )
-        if not all(isinstance(v, str) and v for v in body.values()):
+        if not isinstance(body.get(_SKIP_VERIFY, False), bool):
+            raise KubeconfigInvalid(f"{_SKIP_VERIFY} must be true or false")
+        if not all(
+            isinstance(v, str) and v for k, v in body.items() if k != _SKIP_VERIFY
+        ):
             raise KubeconfigInvalid(f"{kind}.{inner} values must be non-empty strings")
         out[name] = body
     return out
@@ -102,13 +111,15 @@ def check(content: str) -> Checked:
                     "YAML anchors, aliases and tags are not allowed"
                 )
         doc = yaml.safe_load(content)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, RecursionError):
         raise KubeconfigInvalid("the kubeconfig is not valid YAML") from None
     if not isinstance(doc, dict):
         raise KubeconfigInvalid("the kubeconfig must be a mapping")
     extra = set(doc) - _TOP
     if extra:
-        raise KubeconfigInvalid(f"a top-level field is not allowed: {sorted(extra)[0]}")
+        raise KubeconfigInvalid(
+            f"a top-level field is not allowed: {min(map(str, extra))}"
+        )
     if doc.get("kind", "Config") != "Config" or doc.get("apiVersion", "v1") != "v1":
         raise KubeconfigInvalid("kind must be Config and apiVersion v1")
     clusters = _named(doc.get("clusters"), "clusters", "cluster", _CLUSTER)
@@ -124,11 +135,22 @@ def check(content: str) -> Checked:
     user = users.get(context.get("user", ""))
     if cluster is None or user is None:
         raise KubeconfigInvalid("the context must name a listed cluster and user")
+    if cluster.get(_SKIP_VERIFY) and "certificate-authority-data" in cluster:
+        # Kubernetes clients refuse this pair, so the scan would fail later.
+        raise KubeconfigInvalid(
+            f"{_SKIP_VERIFY}: true and certificate-authority-data cannot be"
+            " used together; remove one"
+        )
     server = cluster.get("server", "")
-    parts = urlsplit(server)
+    try:
+        parts = urlsplit(server)
+        port_ok = parts.port != 0  # .port raises above 65535
+    except ValueError:
+        raise KubeconfigInvalid("the cluster server is not a valid URL") from None
     if (
         parts.scheme != "https"
         or not parts.hostname
+        or not port_ok
         or "@" in parts.netloc
         or len(server) > 2048
     ):

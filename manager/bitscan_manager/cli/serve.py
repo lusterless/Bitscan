@@ -50,6 +50,7 @@ from bitscan_manager.services.audit import append_entry, raise_alert
 from bitscan_manager.services.audit.disk_queue import DiskQueue, QueueError
 from bitscan_manager.services.audit.shipper import DbOutageAudit, PgAuditTail, Shipper
 from bitscan_manager.services.audit.sink_transport import transport_from_url
+from bitscan_manager.services.audit.sink_trust import TRUST_FILE
 from bitscan_manager.services.importer.service import CatalogService
 from bitscan_manager.services.scheduler.runner import SchedulerRunner
 
@@ -208,7 +209,8 @@ class ServeLifecycle:
 def build_runtime(config: ServeConfig, tls: ssl.SSLContext, queue_dir: Path) -> Runtime:
     clock = SystemClock()
     db = AppDatabase(bounded_dsn(config.db_dsn))
-    transport = transport_from_url(config.audit_sink)  # plain transports refused
+    # Plain transports are refused; the sink needs no CA (TS §5.3).
+    transport = transport_from_url(config.audit_sink, trust_file=queue_dir / TRUST_FILE)
     queue = DiskQueue(queue_dir)
     shipper = Shipper(PgAuditTail(db), queue, transport, clock, DbOutageAudit(db))
     cipher = DataKeyCipher(config.data_key)
