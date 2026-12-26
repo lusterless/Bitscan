@@ -1,3 +1,18 @@
+bitscan-agent (0.8.0-1) unstable; urgency=medium
+
+  * Release 0.8.0 of the Bitscan agent, with manager 0.8.0.
+  * The agent needs only the manager's address, with an optional port
+    (default 8443). Without ca_file it records the manager's key on the
+    first connection while enrolling and accepts no other key later
+    (TS 3.2). ca_file and manager_spki_sha256 stay optional.
+  * An upgraded host keeps its agent.yaml and its CA file.
+  * A host with manager_spki_sha256 and no ca_file now checks the manager
+    by that key alone.
+  * Supported with manager 0.8.0 and manager 0.7.0. Manager 0.8.0 supports
+    agents 0.8.0-1 and 0.7.0-1; upgrade 0.6.0-1 hosts first.
+
+ -- Bitdeer-Security <kaiquan.koh@bitdeer.com>  Sat, 26 Dec 2026 00:00:00 +0000
+
 bitscan-agent (0.7.0-1) unstable; urgency=medium
 
   * Release 0.7.0 of the Bitscan agent, with manager 0.7.0.
