@@ -92,7 +92,7 @@ type Client struct {
 }
 
 // NewClient builds the client for managerURL (already checked https:// by
-// config) with tlsCfg from NewTLSConfig and the host's /etc/machine-id value.
+// config) with tlsCfg from NewTLSConfig or NewFirstUseConfig and the host's /etc/machine-id value.
 func NewClient(managerURL string, tlsCfg *tls.Config, machineID wire.MachineID) (*Client, error) {
 	base, err := url.Parse(managerURL)
 	if err != nil || base.Scheme != "https" || base.Host == "" {
