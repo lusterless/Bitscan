@@ -36,7 +36,7 @@ Bitscan is a manager + agent platform that inventories Ubuntu/Debian endpoints a
 - Each agent has its own `bsa_` token. A `bse_` enrolment token may be shared by many installs, for example in an org install script: `max_uses` 1–10,000, a required expiry, optional `allowed_cidrs`, `auto_approve` default off.
 - API tokens are created only from a web session or the server CLI, never with an API token.
 - The delete-policy API exists: `DELETE /policies/{id}` (admin, TOTP session).
-- Certificate pinning on agents is optional. There is no signed APT repository in v1.
+- Agents need only the manager's address and port, no CA file (owner decision 2026-12-26, TS §3.2): the manager's key is recorded on the first connection while enrolling, and no other key is accepted later. `ca_file` and `manager_spki_sha256` stay optional. There is no signed APT repository in v1.
 - Supported hosts: Ubuntu 22.04, Ubuntu 24.04, on amd64. Ubuntu 20.04 and Debian 11/12 are not currently supported.
 
 ## Repository layout

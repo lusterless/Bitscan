@@ -16,6 +16,7 @@ Spec: TS §5.3 (audit log integrity), §8.4 (observability and alerts), §8.6 (`
 ## Sink (`BITSCAN_AUDIT_SINK`, syslog or HTTPS)
 
 - Stream every entry to the sink as it is written.
+- The sink needs no CA (owner decision 2026-12-26, TS §5.3): TLS always; the first connection either verifies against the system CA store or records the sink's key in `audit-queue/sink-trust`, and nothing else is accepted later.
 - Wire format: open, see `.claude/rules/manager/config-and-cli.md` (`work/open-questions.md` #24).
 - If the sink is unreachable: queue entries on disk in `/var/lib/bitscan/audit-queue`, alert at once, and after 15 minutes of outage refuse sensitive actions (TS §6.2) until the queue drains.
 
