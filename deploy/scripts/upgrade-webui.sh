@@ -118,8 +118,8 @@ mode_install() {
                 cat <<EOF
 Usage: sudo $PROG install --wheel bitscan_manager-X-py3-none-any.whl --name mgr.example [--ca manager-ca.pem]
 <wheel>.sha256 from the build mode must sit next to the wheel. --name is the
-DNS name in the manager's certificate; --ca is the CA that signed it, for the
-checks (leave it out for a public CA).
+IP address or DNS name in the manager's certificate. --ca is the CA to check it
+against; without it the checks trust the installed certificate itself.
 EOF
                 return ;;
             *) die "install: unknown option $1" ;;
@@ -197,8 +197,12 @@ EOF
     port="${listen##*:}"
     port="${port:-8443}"
     case "$addr" in ""|0.0.0.0|"$listen") addr=127.0.0.1 ;; esac
-    local curl_opts=(-sS --resolve "$name:$port:$addr")
-    if [ -n "$ca" ]; then need_file "$ca" "CA certificate"; curl_opts+=(--cacert "$ca"); fi
+    local curl_opts=(-sS --connect-to "$name:$port:$addr:$port")
+    # Without --ca, trust exactly the certificate installed on this host
+    # (self-signed or not), so no CA is needed.
+    ca="${ca:-/etc/bitscan/secrets/tls.crt}"
+    need_file "$ca" "CA certificate"
+    curl_opts+=(--cacert "$ca")
 
     step "Backup"
     BACKUP="$BACKUPS/bitscan-manager-$(date -u +%Y%m%dT%H%M%SZ).tgz"

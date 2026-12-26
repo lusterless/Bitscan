@@ -102,11 +102,45 @@ unsafe() {
     return 1
 }
 
+# A bare IP address or host name, with or without a port, means https and
+# port 8443 (TS 3.1). IPv6 addresses need brackets.
 check_url() {
-    msg="the manager URL must be an https:// URL with a host"
+    msg="the manager must be an address, address:port or an https:// URL with a host"
     if unsafe "$URL"; then fail "$msg"; fi
     case "$URL" in
+        *://*) ;;
+        \[*\] | \[*\]:*)
+            addr=${URL%%]*}
+            case "${addr#?}" in
+                *[!0-9A-Fa-f:.]*) fail "$msg" ;;
+                *:*:*) ;;
+                *) fail "$msg" ;;
+            esac
+            add_port "${URL#*]}"
+            ;;
+        *)
+            case "${URL%%:*}" in '' | [.-]* | *[!A-Za-z0-9.-]*) fail "$msg" ;; esac
+            case "$URL" in
+                *:*) add_port ":${URL#*:}" ;;
+                *) add_port "" ;;
+            esac
+            ;;
+    esac
+    case "$URL" in
         [Hh][Tt][Tt][Pp][Ss]://[!/?#@]*) ;;
+        *) fail "$msg" ;;
+    esac
+}
+
+# $1 is what follows the host in URL: empty or :PORT.
+add_port() {
+    case "$1" in
+        '') URL="https://$URL:8443" ;;
+        :*[!0-9]* | : | :??????*) fail "$msg" ;;
+        :*)
+            if [ "${1#:}" -lt 1 ] || [ "${1#:}" -gt 65535 ]; then fail "$msg"; fi
+            URL="https://$URL"
+            ;;
         *) fail "$msg" ;;
     esac
 }

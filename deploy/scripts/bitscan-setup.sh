@@ -2,16 +2,16 @@
 # Sets up a Bitscan manager and what it depends on, following
 # deploy/runbooks/manager-install.md (TS §8.6, §8.7). Run the modes in order:
 #
-#   1. ca       (admin workstation)  lab CA and server certificates      runbook 1.1
+#   1. ca       (admin workstation)  optional: lab CA and certificates   runbook 1.1
 #   2. sink     (sink host, root)    rsyslog receiver over TLS            runbook 1.2
 #   3. manager  (manager host, root) checks the sink, then installs
 #                                    PostgreSQL, secrets, software, units runbook 2-11
 #   4. agent    (each agent host, root) checks the manager over TLS, then
 #                                    installs and enrols the agent        agent-install.md
 #
-# The audit sink is reached over TLS only; a private CA that signed it is added
-# to the manager host's system CA store, which is what the manager verifies
-# against. The manager itself serves HTTPS only (TS §8.7).
+# No CA is needed: sink and manager make self-signed certificates when none are
+# given, and the manager and agents record the key they meet first (TS §3.2,
+# §5.3). All connections use TLS. --ca and --sink-ca are optional.
 #
 # No password, token or DSN is ever put on a command line or in the
 # environment: database passwords are generated here and written straight into
@@ -43,17 +43,80 @@ url_host_port() {
     esac
 }
 
-# TLS handshake that must verify the chain and the host name against the system store
-check_tls() {
-    local host="$1" port="$2" what="$3" out
-    out="$(openssl s_client -connect "$host:$port" -servername "$host" -verify_hostname "$host" \
-        -verify_return_error -brief </dev/null 2>&1 || true)"
-    if ! grep -q 'Verification: OK' <<<"$out"; then
-        printf '%s\n' "$out" | sed -n '1,5p' >&2
-        die "$what at $host:$port: TLS verification failed (is its CA installed? is the name in its certificate?)"
+is_ip() { [[ "$1" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; }
+
+# self-signed certificate for $1 (DNS name or IP address) into $2 (cert) and
+# $3 (key); an existing key is kept, so agents that recorded it stay connected
+make_self_signed() {
+    local san="DNS:$1"
+    if is_ip "$1"; then san="IP:$1"; fi
+    if [ ! -s "$3" ]; then
+        openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 2>/dev/null >"$3"
     fi
-    info "$what $host:$port: TLS OK, certificate verified for $host"
+    openssl req -x509 -new -key "$3" -days 3650 -subj "/CN=bitscan" \
+        -addext "subjectAltName=$san" -addext "basicConstraints=critical,CA:FALSE" \
+        -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" >"$2"
 }
+
+# SHA-256 of the certificate's public key, as agents record and pin it
+spki_sha256() { openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1; }
+
+# Stops when certificate $2 has another key than the installed $1: agents that
+# recorded the installed key would refuse the manager. $3 not empty: allowed.
+check_key_kept() {
+    [ -s "$1" ] || return 0
+    [ "$(spki_sha256 <"$1")" != "$(spki_sha256 <"$2")" ] || return 0
+    [ -n "$3" ] || die "$2 has a new key; agents that recorded the current one would refuse this manager. Get a certificate for the current key (manager-operations.md section 2), or pass --replace-key"
+    info "new manager key: set manager_spki_sha256 on every enrolled agent to $(spki_sha256 <"$2")"
+}
+
+# PEM certificate served at $1:$2, or nothing
+served_cert() { openssl s_client -connect "$1:$2" </dev/null 2>/dev/null | openssl x509 2>/dev/null || true; }
+
+# TLS handshake with $1:$2 ($3 names it). The certificate must verify against
+# the system store when $4 is not empty; otherwise a failure only prints the key.
+# Sets TLS_VERIFIED (yes or empty) and TLS_KEY.
+check_tls() {
+    local host="$1" port="$2" what="$3" strict="$4" out leaf name=(-verify_hostname "$1")
+    if is_ip "$host"; then name=(-verify_ip "$host"); fi
+    out="$(openssl s_client -connect "$host:$port" "${name[@]}" \
+        -verify_return_error -brief </dev/null 2>&1 || true)"
+    leaf="$(served_cert "$host" "$port")"
+    TLS_VERIFIED="" TLS_KEY=""
+    if [ -n "$leaf" ]; then TLS_KEY="$(spki_sha256 <<<"$leaf")"; fi
+    if grep -q 'Verification: OK' <<<"$out"; then
+        TLS_VERIFIED=yes
+        info "$what $host:$port: TLS OK, certificate verified for $host"
+        return 0
+    fi
+    if [ -n "$strict" ] || [ -z "$leaf" ]; then
+        printf '%s\n' "$out" | sed -n '1,5p' >&2
+        die "$what at $host:$port: no verified TLS connection (wrong address, port blocked, or not signed by the CA given?)"
+    fi
+    info "$what $host:$port: TLS OK; it is trusted by its key, not by a CA"
+    info "$what key: $TLS_KEY"
+}
+
+# Stops when an installed manager would refuse the sink just checked at $2
+# (host:port), by the rules of TS §5.3. $1 is the audit queue folder.
+check_sink_trust() {
+    local file="$1/sink-trust" at="" value=""
+    if [ -s "$file" ]; then
+        read -r at value <"$file" || true
+        [ "$at" = "${2,,}" ] || return 0
+    elif [ ! -e "$file" ] && [ -e "$1/acked.json" ]; then
+        value=system-ca
+    fi
+    case "$value" in
+        "") return 0 ;;
+        system-ca) [ -z "$TLS_VERIFIED" ] || return 0 ;;
+        *) [ "$value" != "$TLS_KEY" ] || return 0 ;;
+    esac
+    die "this manager trusts another key or certificate for the audit sink $2 and would send it nothing. If the change is intended, run: sudo install -o bitscan-manager -g bitscan-manager -m 0600 /dev/null $file"
+}
+
+# Releases before 0.8.0 accept only certificates that verify against a CA
+before_0_8() { dpkg --compare-versions "$1" lt '0.8.0~'; }
 
 install_ca() {
     # $1 PEM file, $2 name in /usr/local/share/ca-certificates
@@ -76,7 +139,7 @@ mode_ca() {
                 cat <<EOF
 Usage: $PROG ca [--dir DIR] NAME...
 Creates DIR/manager-ca.pem and manager-ca.key (once), then a key and a
-certificate (NAME.key, NAME.crt) for each DNS name, for example:
+certificate (NAME.key, NAME.crt) for each DNS name or IP address, for example:
     $PROG ca --dir lab mgr.example sink.example
 Keep manager-ca.key off every Bitscan host.
 EOF
@@ -85,7 +148,7 @@ EOF
             *) names+=("$1"); shift ;;
         esac
     done
-    [ "${#names[@]}" -gt 0 ] || die "ca: name at least one DNS name"
+    [ "${#names[@]}" -gt 0 ] || die "ca: name at least one DNS name or IP address"
     need_cmd openssl
     mkdir -p "$dir"
     cd "$dir"
@@ -95,13 +158,15 @@ EOF
             -keyout manager-ca.key -out manager-ca.pem -days 1825 -subj "/CN=Bitscan lab CA" \
             -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
     fi
-    local n
+    local n san
     for n in "${names[@]}"; do
         step "Issuing a server certificate for $n"
         openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
             -keyout "$n.key" -out "$n.csr" -subj "/CN=$n" 2>/dev/null
-        printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' \
-            "$n" >"$n.ext"
+        san="DNS:$n"
+        if is_ip "$n"; then san="IP:$n"; fi
+        printf 'subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' \
+            "$san" >"$n.ext"
         openssl x509 -req -in "$n.csr" -CA manager-ca.pem -CAkey manager-ca.key -CAcreateserial \
             -days 397 -extfile "$n.ext" -out "$n.crt" 2>/dev/null
         rm -f "$n.csr" "$n.ext"
@@ -114,18 +179,22 @@ EOF
 # 2. sink: rsyslog TLS receiver (runbook 1.2)
 # ---------------------------------------------------------------------------
 mode_sink() {
-    local cert="" key="" ca="" allow="" port=6514
+    local cert="" key="" ca="" allow="" name="" port=6514
     while [ $# -gt 0 ]; do
         case "$1" in
+            --name) name="$2"; shift 2 ;;
             --cert) cert="$2"; shift 2 ;;
             --key) key="$2"; shift 2 ;;
             --ca) ca="$2"; shift 2 ;;
             --allow) allow="$2"; shift 2 ;;
             -h|--help)
                 cat <<EOF
-Usage: sudo $PROG sink --cert sink.crt --key sink.key --ca ca.pem [--allow MANAGER_ADDR]
+Usage: sudo $PROG sink --name ADDRESS [--allow MANAGER_ADDR]
+           [--cert sink.crt --key sink.key --ca ca.pem]
 Sets up rsyslog on this Ubuntu 24.04 host to accept the manager's audit entries
 over TLS on TCP $port and write them to /var/log/bitscan-audit.log.
+--name is the IP address or DNS name the manager uses for this host. Without
+--cert it gets a self-signed certificate, kept on later runs; no CA is needed.
 --allow adds a ufw rule for TCP $port from the manager's address only.
 EOF
                 return ;;
@@ -133,22 +202,45 @@ EOF
         esac
     done
     need_root
-    need_file "$cert" "--cert"
-    need_file "$key" "--key"
-    need_file "$ca" "--ca"
-    cmp -s <(openssl x509 -in "$cert" -noout -pubkey) <(openssl pkey -in "$key" -pubout) ||
-        die "sink: $cert does not match $key"
+    if [ -n "$cert$key$ca" ]; then
+        need_file "$cert" "--cert"
+        need_file "$key" "--key"
+        need_file "$ca" "--ca"
+        cmp -s <(openssl x509 -in "$cert" -noout -pubkey) <(openssl pkey -in "$key" -pubout) ||
+            die "sink: $cert does not match $key"
+    else
+        [ -n "$name" ] || die "sink: --name is required without --cert"
+    fi
+    name="${name:-$(hostname -f 2>/dev/null || hostname)}"
 
     step "Installing rsyslog with TLS"
     DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog rsyslog-gnutls >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q iproute2 openssl rsyslog rsyslog-gnutls >/dev/null
 
     step "Certificate files in /etc/rsyslog.d/tls"
     install -d -o root -g syslog -m 0750 /etc/rsyslog.d/tls
-    install -o root -g syslog -m 0644 "$ca" /etc/rsyslog.d/tls/ca.pem
-    install -o root -g syslog -m 0644 "$cert" /etc/rsyslog.d/tls/sink.crt
     [ -e /etc/rsyslog.d/tls/sink.key ] || install -o root -g syslog -m 0640 /dev/null /etc/rsyslog.d/tls/sink.key
-    cat "$key" >/etc/rsyslog.d/tls/sink.key
+    if [ -n "$cert" ]; then
+        if [ -s /etc/rsyslog.d/tls/sink.crt ] &&
+            [ "$(spki_sha256 </etc/rsyslog.d/tls/sink.crt)" != "$(spki_sha256 <"$cert")" ]; then
+            info "WARNING: this changes the sink's key. A manager that recorded the old one sends nothing until its"
+            info "/var/lib/bitscan/audit-queue/sink-trust is emptied and it is restarted (manager-install.md section 1.2)"
+        fi
+        install -o root -g syslog -m 0644 "$ca" /etc/rsyslog.d/tls/ca.pem
+        install -o root -g syslog -m 0644 "$cert" /etc/rsyslog.d/tls/sink.crt
+        cat "$key" >/etc/rsyslog.d/tls/sink.key
+        info "delete your copy of $key"
+    elif [ -s /etc/rsyslog.d/tls/sink.crt ]; then
+        info "keeping the installed certificate"
+    else
+        install -o root -g syslog -m 0644 /dev/null /etc/rsyslog.d/tls/sink.crt
+        make_self_signed "$name" /etc/rsyslog.d/tls/sink.crt /etc/rsyslog.d/tls/sink.key
+        info "self-signed certificate for $name made, valid 10 years"
+    fi
+    # rsyslog wants a CA file even though it asks clients for no certificate
+    [ -s /etc/rsyslog.d/tls/ca.pem ] ||
+        install -o root -g syslog -m 0644 /etc/rsyslog.d/tls/sink.crt /etc/rsyslog.d/tls/ca.pem
+    info "sink key: $(spki_sha256 </etc/rsyslog.d/tls/sink.crt)"
 
     step "Receiver configuration /etc/rsyslog.d/60-bitscan-audit.conf"
     install -o root -g root -m 0644 /dev/null /etc/rsyslog.d/60-bitscan-audit.conf
@@ -181,7 +273,7 @@ EOF
             info "ufw is not active; allow TCP $port only from $allow in your firewall"
         fi
     fi
-    info "delete your copy of $key; on the manager use --sink syslog+tls://$(hostname -f 2>/dev/null || hostname):$port"
+    info "on the manager use --sink syslog+tls://$name:$port"
 }
 
 # ---------------------------------------------------------------------------
@@ -241,7 +333,7 @@ make_data_key() {
 }
 
 mode_manager() {
-    local name="" cert="" key="" ca=""
+    local name="" cert="" key="" ca="" replace_key=""
     local sink="" sink_ca="" release="" listen="" admin=""
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -251,12 +343,13 @@ mode_manager() {
             --ca) ca="$2"; shift 2 ;;
             --sink) sink="$2"; shift 2 ;;
             --sink-ca) sink_ca="$2"; shift 2 ;;
+            --replace-key) replace_key=yes; shift ;;
             --release-dir) release="$2"; shift 2 ;;
             --listen) listen="$2"; shift 2 ;;
             --admin) admin="$2"; shift 2 ;;
             -h|--help)
                 cat <<EOF
-Usage: sudo $PROG manager --name mgr.example --cert manager.crt --key manager.key [--ca manager-ca.pem]
+Usage: sudo $PROG manager --name ADDRESS [--cert manager.crt --key manager.key [--ca manager-ca.pem]]
            --sink syslog+tls://sink.example:6514 | https://audit.example/bitscan [--sink-ca CA.pem]
            --release-dir DIR [--listen 0.0.0.0:8443] [--admin NAME]
 
@@ -265,11 +358,16 @@ folders, configuration and secrets (including the data key), the software, the
 units, the schema, the manager and the first admin. Safe to run again: secrets
 that are already set, including the data key, are kept.
 
+--name is the IP address or DNS name agents and browsers use. Without --cert and
+--key the manager gets a self-signed certificate for it (kept on later runs):
+agents need no CA file, and browsers show a warning until they trust it.
+Replacing the certificate later needs one for the same key, or --replace-key.
 --release-dir holds the wheel, the requirements file, the four unit files and
 SHA256SUMS, copied by hand from the release page (never fetched from the
 download host). --ca is the CA that signed the manager's certificate, for the
-readyz check; leave it out for a public CA. --sink-ca adds a private CA to the
-system CA store, which the manager verifies against.
+readyz check; leave it out for a public CA. The sink needs no CA: the manager
+records its key on the first connection. --sink-ca adds a private CA to the
+system CA store and verifies the sink against it instead.
 EOF
                 return ;;
             *) die "manager: unknown option $1" ;;
@@ -305,7 +403,9 @@ EOF
         syslog+tls://*) read -r sh sp < <(url_host_port "$sink" 6514) ;;
         *) read -r sh sp < <(url_host_port "$sink" 443) ;;
     esac
-    check_tls "$sh" "$sp" "audit sink"
+    check_tls "$sh" "$sp" "audit sink" "$sink_ca"
+    local sink_verified="$TLS_VERIFIED"
+    check_sink_trust /var/lib/bitscan/audit-queue "$sh:$sp"
 
     step "Packages"
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
@@ -328,20 +428,37 @@ EOF
             die "$f: checksum missing from SHA256SUMS or FAILED"
     done
     info "release $version: all six files match SHA256SUMS"
+    if [ -z "$sink_verified" ] && before_0_8 "$version"; then
+        die "manager $version accepts only an audit sink whose certificate verifies; use release 0.8.0 or later, or pass --sink-ca"
+    fi
 
     step "Manager certificate"
-    need_file "$cert" "--cert"
-    need_file "$key" "--key"
-    cmp -s <(openssl x509 -in "$cert" -noout -pubkey) <(openssl pkey -in "$key" -pubout) ||
-        die "$cert does not match $key"
-    openssl x509 -in "$cert" -noout -checkhost "$name" | grep -q 'does match' ||
-        die "$cert is not valid for $name"
-    if [ -n "$ca" ]; then
-        openssl verify -CAfile "$ca" -untrusted "$cert" "$cert" >/dev/null || die "$cert does not verify against $ca"
-    else
-        openssl verify -untrusted "$cert" "$cert" >/dev/null || die "$cert does not verify against the system CA store (pass --ca)"
+    local check=-checkhost
+    if is_ip "$name"; then check=-checkip; fi
+    if [ -n "$ca" ] && [ -z "$cert" ] && [ ! -s "$SECRETS/tls.crt" ]; then
+        die "manager: --ca needs --cert and --key; leave all three out for a self-signed certificate"
     fi
-    info "$cert: matches its key, valid for $name, chain verifies"
+    if [ -n "$cert$key" ]; then
+        need_file "$cert" "--cert"
+        need_file "$key" "--key"
+        cmp -s <(openssl x509 -in "$cert" -noout -pubkey) <(openssl pkey -in "$key" -pubout) ||
+            die "$cert does not match $key"
+        openssl x509 -in "$cert" -noout "$check" "$name" | grep -q 'does match' ||
+            die "$cert is not valid for $name"
+        if [ -n "$ca" ]; then
+            openssl verify -CAfile "$ca" -untrusted "$cert" "$cert" >/dev/null || die "$cert does not verify against $ca"
+        else
+            openssl verify -untrusted "$cert" "$cert" >/dev/null || die "$cert does not verify against the system CA store (pass --ca)"
+        fi
+        info "$cert: matches its key, valid for $name, chain verifies"
+        check_key_kept "$SECRETS/tls.crt" "$cert" "$replace_key"
+    elif [ -s "$SECRETS/tls.crt" ]; then
+        openssl x509 -in "$SECRETS/tls.crt" -noout "$check" "$name" | grep -q 'does match' ||
+            die "the installed certificate is not valid for $name; pass --cert and --key, or empty $SECRETS/tls.crt to make a new one with the same key"
+        info "keeping the installed certificate"
+    else
+        info "none given: a self-signed certificate for $name is made below"
+    fi
 
     step "PostgreSQL 16 cluster"
     local cluster pg_port pg_state i
@@ -436,9 +553,14 @@ SQL
     set_role_password bitscan_app "$SECRETS/app.dsn"
     set_role_password bitscan_retention "$SECRETS/retention.dsn"
     set_role_password bitscan_migrate "$SECRETS/migrate.dsn"
-    cat "$cert" >"$SECRETS/tls.crt"
-    cat "$key" >"$SECRETS/tls.key"
-    info "certificate and key copied; delete your working copy of $key"
+    if [ -n "$cert" ]; then
+        cat "$cert" >"$SECRETS/tls.crt"
+        cat "$key" >"$SECRETS/tls.key"
+        info "certificate and key copied; delete your working copy of $key"
+    elif [ ! -s "$SECRETS/tls.crt" ]; then
+        make_self_signed "$name" "$SECRETS/tls.crt" "$SECRETS/tls.key"
+        info "self-signed certificate for $name made, valid 10 years"
+    fi
     make_data_key "$SECRETS/data.key"
 
     step "Software $version"
@@ -466,11 +588,11 @@ SQL
     step "Start the manager"
     systemctl enable bitscan-manager >/dev/null 2>&1
     systemctl restart bitscan-manager
-    local cacert=() ready="" i addr="${listen%:*}"
-    if [ -n "$ca" ]; then cacert=(--cacert "$ca"); fi
+    # Trust exactly the installed certificate; its chain was checked above
+    local cacert=(--cacert "$SECRETS/tls.crt") ready="" i addr="${listen%:*}"
     case "$addr" in ""|0.0.0.0|"$listen") addr=127.0.0.1 ;; esac
     for i in $(seq 1 15); do
-        ready="$(curl -sS "${cacert[@]}" --resolve "$name:$port:$addr" "https://$name:$port/readyz" 2>/dev/null || true)"
+        ready="$(curl -sS "${cacert[@]}" --connect-to "$name:$port:$addr:$port" "https://$name:$port/readyz" 2>/dev/null || true)"
         [ "$ready" = '{"status":"ok"}' ] && break
         sleep 1
     done
@@ -501,20 +623,31 @@ SQL
     case "$sink" in
         syslog+tls://*) info "on the sink host: sudo grep -c '\"action\":\"auth.login\"' /var/log/bitscan-audit.log" ;;
     esac
-    info "agent pin (bitscan/manager_spki_sha256): $(openssl x509 -in "$SECRETS/tls.crt" -noout -pubkey |
-        openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)"
+    info "manager key (agents record it; optional --pin): $(spki_sha256 <"$SECRETS/tls.crt")"
+    info "on each agent host: sudo $PROG agent --host $name --port $port --release-dir DIR"
 }
 
 # ---------------------------------------------------------------------------
 # 4. agent: install and enrol bitscan-agent on this host (agent-install.md)
 # ---------------------------------------------------------------------------
 AGENT_CA=/etc/bitscan/ca.pem
+AGENT_YAML=/etc/bitscan/agent.yaml
 INSTALL_ENV=/etc/bitscan/install.env
 
+# Stops when the installed agent.yaml has another value than $2 for key $1
+check_agent_yaml() {
+    local have
+    have="$(sed -n "s/^$1:[[:space:]]*//p" "$AGENT_YAML" | tr -d "'\"" | sed 's/[[:space:]]*#.*//; s/[[:space:]]*$//')"
+    [ "$have" = "$2" ] ||
+        die "the agent is already installed and $AGENT_YAML has $1 '$have', not '$2'. Edit it (sudoedit $AGENT_YAML), restart bitscan-agent, then run this again if the host still needs a new token"
+}
+
 mode_agent() {
-    local url="" manager_ip="" ca="" pin="" release="" token_file=""
+    local url="" mhost="" mport="" manager_ip="" ca="" pin="" release="" token_file=""
     while [ $# -gt 0 ]; do
         case "$1" in
+            --host) mhost="$2"; shift 2 ;;
+            --port) mport="$2"; shift 2 ;;
             --manager-url) url="$2"; shift 2 ;;
             --manager-ip) manager_ip="$2"; shift 2 ;;
             --ca) ca="$2"; shift 2 ;;
@@ -523,12 +656,17 @@ mode_agent() {
             --token-file) token_file="$2"; shift 2 ;;
             -h|--help)
                 cat <<EOF
-Usage: sudo $PROG agent --manager-url https://mgr.example --release-dir DIR
-           [--ca manager-ca.pem] [--pin 64-HEX] [--manager-ip ADDR] [--token-file FILE]
+Usage: sudo $PROG agent --host ADDRESS [--port 8443] --release-dir DIR
+           [--pin 64-HEX] [--ca manager-ca.pem] [--manager-ip ADDR] [--token-file FILE]
+
+--host is the manager's IP address or name; no certificate or CA file is
+needed. The agent records the manager's key on its first connection and accepts
+no other key later. --pin checks the first connection too. --ca verifies the
+manager by its CA instead.
 
 Checks the host, makes sure the manager's name resolves (--manager-ip adds an
-/etc/hosts line when it does not), installs the CA as $AGENT_CA, checks the
-manager over TLS (and the pin, if given), verifies the .deb against SHA256SUMS,
+/etc/hosts line when it does not), installs the CA, if given, as $AGENT_CA,
+checks the manager over TLS (and the pin, if given), verifies the .deb against SHA256SUMS,
 then installs it through a root-only $INSTALL_ENV, which the package deletes.
 
 The bse_ enrolment token is asked at a hidden prompt, or read from the first
@@ -536,7 +674,8 @@ line of --token-file (delete that file afterwards). Create the token in the
 manager under Enrolment tokens. On a host where the agent is already installed,
 the same command re-enrols it with the new token.
 
---manager-url without a port uses 443. --release-dir holds
+--manager-url https://NAME[:PORT] can replace --host and --port; without a port
+it uses 443. --release-dir holds
 bitscan-agent_<version>_amd64.deb and SHA256SUMS copied from the release page.
 EOF
                 return ;;
@@ -544,7 +683,17 @@ EOF
         esac
     done
     need_root
-    [ -n "$url" ] || die "agent: --manager-url is required"
+    if [ -n "$mhost" ]; then
+        [ -z "$url" ] || die "agent: give --host or --manager-url, not both"
+        [[ "$mhost" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || die "agent: --host must be an IPv4 address or a host name"
+        mport="${mport:-8443}"
+        { [[ "$mport" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$mport))" -ge 1 ] && [ "$((10#$mport))" -le 65535 ]; } ||
+            die "agent: --port must be 1 to 65535"
+        url="https://$mhost:$mport"
+    elif [ -n "$mport" ]; then
+        die "agent: --port needs --host"
+    fi
+    [ -n "$url" ] || die "agent: --host is required"
     [ -n "$release" ] || die "agent: --release-dir is required"
     case "$url" in
         https://*) ;;
@@ -600,23 +749,34 @@ EOF
         cafile=(-CAfile "$AGENT_CA")
         info "CA installed as $AGENT_CA"
     fi
-    local out
-    out="$(openssl s_client -connect "$host:$port" -servername "$host" -verify_hostname "$host" \
-        -verify_return_error -brief "${cafile[@]}" </dev/null 2>&1 || true)"
-    if ! grep -q 'Verification: OK' <<<"$out"; then
-        printf '%s\n' "$out" | sed -n '1,5p' >&2
-        die "manager at $host:$port: TLS verification failed (wrong --ca? port $port blocked?)"
+    local ready curl_ca=(-k)
+    if [ -n "$ca" ]; then
+        local out verify=(-verify_hostname "$host")
+        if is_ip "$host"; then verify=(-verify_ip "$host"); fi
+        out="$(openssl s_client -connect "$host:$port" "${verify[@]}" \
+            -verify_return_error -brief "${cafile[@]}" </dev/null 2>&1 || true)"
+        if ! grep -q 'Verification: OK' <<<"$out"; then
+            printf '%s\n' "$out" | sed -n '1,5p' >&2
+            die "manager at $host:$port: TLS verification failed (wrong --ca? port $port blocked?)"
+        fi
+        info "manager $host:$port: TLS OK, certificate verified"
+        curl_ca=(--cacert "$AGENT_CA")
     fi
-    info "manager $host:$port: TLS OK, certificate verified"
+    local leaf served name=(-verify_hostname "$host")
+    if is_ip "$host"; then name=(-verify_ip "$host"); fi
+    TLS_VERIFIED=""
+    if openssl s_client -connect "$host:$port" "${name[@]}" -verify_return_error -brief </dev/null 2>&1 |
+        grep 'Verification: OK' >/dev/null; then TLS_VERIFIED=yes; fi
+    leaf="$(served_cert "$host" "$port")"
+    [ -n "$leaf" ] || die "manager at $host:$port: no TLS answer (wrong address? port $port blocked?)"
+    served="$(spki_sha256 <<<"$leaf")"
     if [ -n "$pin" ]; then
-        local served
-        served="$(openssl s_client -connect "$host:$port" -servername "$host" </dev/null 2>/dev/null |
-            openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)"
         [ "$served" = "$pin" ] || die "the manager's key does not match --pin; recompute the pin on the manager host"
         info "manager key matches the pin"
+    elif [ -z "$ca" ]; then
+        info "manager key: $served"
+        info "compare it with the key shown when the manager was installed; the agent trusts it from its first connection"
     fi
-    local ready curl_ca=()
-    if [ -n "$ca" ]; then curl_ca=(--cacert "$AGENT_CA"); fi
     ready="$(curl -sS "${curl_ca[@]}" "$url/readyz" 2>&1 || true)"
     [ "$ready" = '{"status":"ok"}' ] || die "manager readyz answered '$ready'"
     info "$url/readyz: ok"
@@ -630,6 +790,22 @@ EOF
     (cd "$release" && grep -E "^[0-9a-f]{64}  \*?$deb\$" SHA256SUMS | sha256sum -c --quiet -) ||
         die "$deb: checksum missing from SHA256SUMS or FAILED"
     info "$deb matches SHA256SUMS"
+    local installed="" deb_version
+    deb_version="$(dpkg-deb -f "$release/$deb" Version)"
+    if [ -e /etc/bitscan/agent.yaml ]; then
+        installed="$(dpkg-query -W -f='${Status} ${Version}' bitscan-agent 2>/dev/null | sed -n 's/^.* ok installed //p')"
+    fi
+    if [ -z "$ca" ] && before_0_8 "${installed:-$deb_version}" && [ -z "$TLS_VERIFIED" ]; then
+        die "agent ${installed:-$deb_version} needs the manager's CA; use release 0.8.0 or later (on an installed host upgrade it first, agent-install.md section 6), or pass --ca"
+    fi
+    if [ -n "$installed" ]; then
+        # Re-enrolling changes only the token, never agent.yaml
+        check_agent_yaml manager_url "$url"
+        if [ -n "$ca" ]; then check_agent_yaml ca_file "$AGENT_CA"; fi
+        if [ -n "$pin" ]; then check_agent_yaml manager_spki_sha256 "$pin"; fi
+        [ "$installed" = "$deb_version" ] ||
+            info "note: agent $installed stays installed; upgrade it to $deb_version with agent-install.md section 6"
+    fi
 
     step "Enrolment token"
     local token=""

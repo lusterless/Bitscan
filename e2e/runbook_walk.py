@@ -376,8 +376,8 @@ def run_walk(m: Manager, pki: Any, leaf_cert: Path, deb: Path, version: str, por
         rc, out = b.sh(f"printf 'bitscan-agent bitscan/manager_url string http://mgr.example:{port}\\nbitscan-agent bitscan/enrol_token password {tok_b}\\nbitscan-agent bitscan/ca_file string /etc/bitscan/ca.pem\\n' | debconf-set-selections && cd /root && apt install ./{debname} </dev/null; echo rc=$?")
         msgs = [l for l in out.splitlines() if l.startswith("bitscan-agent: ")]
         row("5", "an invalid URL stops the install with one line", f"apt install ./{debname} (http:// URL preseeded)",
-            "one 'bitscan-agent: the manager URL must be an https:// URL with a host' line, rc non-zero",
-            f"{msgs} {out.strip().splitlines()[-1]}", msgs == ["bitscan-agent: the manager URL must be an https:// URL with a host"] and not out.strip().endswith("rc=0"))
+            "one 'bitscan-agent: the manager must be an address, address:port or an https:// URL with a host' line, rc non-zero",
+            f"{msgs} {out.strip().splitlines()[-1]}", msgs == ["bitscan-agent: the manager must be an address, address:port or an https:// URL with a host"] and not out.strip().endswith("rc=0"))
         rc, out = b.sh("dpkg-query -W -f='${Status}' bitscan-agent; echo; systemctl is-active bitscan-agent.service bitscan-runner.socket; systemctl is-enabled bitscan-agent.service")
         row("5", "package unconfigured, no service enabled or started", "dpkg-query; systemctl", "half-configured, inactive inactive, disabled",
             out.strip().replace("\n", " "), "half-configured" in out and "active\n" not in out.replace("inactive", "") and "enabled\n" not in out.replace("disabled", ""))
@@ -394,10 +394,10 @@ def run_walk(m: Manager, pki: Any, leaf_cert: Path, deb: Path, version: str, por
         d.sh("cd /root && install -d -m 0755 /etc/bitscan && install -m 0644 manager-ca.pem /etc/bitscan/ca.pem"
              " && echo 'bitscan-agent bitscan/ca_file string /etc/bitscan/ca.pem' | debconf-set-selections")
         rc, out = d.sh(f"cd /root && DEBIAN_FRONTEND=teletype apt install ./{debname}; echo rc=$?", stdin=f"{url}\n{tok_d}\n")
-        asked = [q for q in ("Bitscan manager URL:", "Bitscan enrolment token:", "CA bundle for the manager", "Pin of the manager public key") if q in out]
+        asked = [q for q in ("Bitscan manager address:", "Bitscan enrolment token:", "CA bundle for the manager", "Pin of the manager public key") if q in out]
         row("3b", "interactive install asks the URL and the token only", f"apt install ./{debname} (answers typed)",
             "asks manager URL and enrolment token; not the CA file or pin; rc=0", f"asked {asked}; {out.strip().splitlines()[-1]}",
-            asked == ["Bitscan manager URL:", "Bitscan enrolment token:"] and out.strip().endswith("rc=0"))
+            asked == ["Bitscan manager address:", "Bitscan enrolment token:"] and out.strip().endswith("rc=0"))
         row("3b", "the typed token is not echoed", "apt output", "token absent", "absent" if tok_d not in out else "echoed", tok_d not in out)
         d_req = m.request_for(d.hostname)
         row("3b", "the interactively installed host enrols", "GET /enrollment-requests", "pending walk-d, kind new",
@@ -470,7 +470,7 @@ def run_walk(m: Manager, pki: Any, leaf_cert: Path, deb: Path, version: str, por
         tok_r1 = m.enrol_token(auto_approve=True)
         inv0 = a.sh("systemctl show -p InvocationID --value bitscan-agent")[1].strip()
         rc, out = a.sh("DEBIAN_FRONTEND=teletype dpkg-reconfigure bitscan-agent; echo rc=$?", stdin=f"{tok_r1}\n")
-        asked = [q for q in ("Bitscan manager URL:", "Bitscan enrolment token:", "CA bundle for the manager", "Pin of the manager public key") if q in out]
+        asked = [q for q in ("Bitscan manager address:", "Bitscan enrolment token:", "CA bundle for the manager", "Pin of the manager public key") if q in out]
         row("7", "route 1: dpkg-reconfigure asks only for the new token", "dpkg-reconfigure bitscan-agent (token typed)",
             "asks the enrolment token only; rc=0; token not echoed", f"asked {asked}; {out.strip().splitlines()[-1]}; echoed={tok_r1 in out}",
             asked == ["Bitscan enrolment token:"] and out.strip().endswith("rc=0") and tok_r1 not in out)

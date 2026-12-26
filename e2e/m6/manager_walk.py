@@ -203,10 +203,12 @@ def blocks(md: str) -> list[Block]:
 # block), and what the walk does with it. Every block of the runbook must be here.
 PLAN: list[tuple[str, str, str, str, str]] = [
     ("ntp", "1", "sh", "timedatectl set-ntp true", "host"),
+    ("self_signed", "1.1", "sh", "cp manager.crt manager-ca.pem", "NOT RUN (the walk uses the lab CA)"),
     ("org_csr", "1.1", "sh", "-out manager.csr", "workstation"),
     ("crt_check", "1.1", "sh", "openssl verify -untrusted manager.crt", "host"),
     ("lab_ca", "1.1", "sh", "-keyout manager-ca.key", "workstation"),
     ("pin", "1.1", "sh", "openssl pkey -pubin -outform DER", "host, after §5"),
+    ("sink_script", "1.2", "sh", "bitscan-setup.sh sink --name", "NOT RUN (HTTPS sink double)"),
     ("sink_ca", "1.2", "sh", "bitscan-audit-sink-ca.crt", "host"),
     ("sink_install", "1.2", "sh", "apt install rsyslog rsyslog-gnutls", "NOT RUN (HTTPS sink double)"),
     ("sink_conf", "1.2", "text", "DefaultNetstreamDriver=", "NOT RUN (HTTPS sink double)"),

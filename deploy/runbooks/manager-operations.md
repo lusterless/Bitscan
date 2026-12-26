@@ -31,7 +31,7 @@ This runbook covers a manager installed with `manager-install.md`: the venv `/op
    sudo systemctl start bitscan-manager
    ok=no
    for i in 1 2 3 4 5 6 7 8 9 10; do
-       if curl -sS --cacert manager-ca.pem https://mgr.example:8443/readyz; then ok=yes; break; fi
+       if sudo curl -sS --cacert /etc/bitscan/secrets/tls.crt https://mgr.example:8443/readyz; then ok=yes; break; fi
        sleep 1
    done
    [ "$ok" = yes ] || echo "readyz: no answer after $i tries; see sudo journalctl -u bitscan-manager" >&2
@@ -119,7 +119,25 @@ sudo systemctl restart bitscan-manager
 
 Copying onto the existing files keeps their owner (`root:root`) and mode 0600. Delete your working copy of the key afterwards. A restart takes a few seconds; agents retry with back-off. If the service doesn't come back (`systemctl is-active bitscan-manager`), `sudo journalctl -u bitscan-manager` names the problem, for example a certificate and key that don't match.
 
-Agents pinned with `bitscan/manager_spki_sha256` accept the new certificate only if it keeps the same key. Renew with the same key where you can. With a new key, every pinned agent stops reaching the manager until its pin is changed to the new key (`agent-install.md` section 7), so plan that change with the certificate replacement.
+Agents that recorded the manager's key when they enrolled (the default without a CA file or a publicly trusted certificate), and agents pinned with `bitscan/manager_spki_sha256`, accept the new certificate only if it keeps the same key. Renew with the same key where you can. With a new key, each of these agents stops reaching the manager until `manager_spki_sha256` is set to the new key (`agent-install.md` section 7), so plan that change with the certificate replacement.
+
+**Move the web UI from a self-signed certificate to one from a CA**, so that browsers show no warning. Keep the manager's key, and no agent needs a change: agents check the recorded key, not the name or the issuer. On the manager host, make a request from the existing key:
+
+```sh
+sudo openssl req -new -key /etc/bitscan/secrets/tls.key -subj "/CN=mgr.example" \
+    -addext "subjectAltName=DNS:mgr.example,IP:10.0.0.5" -out manager.csr
+```
+
+Send `manager.csr` to the CA (a public CA signs only the DNS name, so leave `,IP:10.0.0.5` out for one). Put the answer in `new-manager.crt`: the manager's certificate first, then each intermediate. Check that it has the same key (`cmp` must print nothing), install it and restart:
+
+```sh
+cmp <(openssl x509 -in new-manager.crt -noout -pubkey) <(sudo openssl pkey -in /etc/bitscan/secrets/tls.key -pubout)
+sudo cp /etc/bitscan/secrets/tls.crt /etc/bitscan/secrets/tls.crt.bak
+sudo cp new-manager.crt /etc/bitscan/secrets/tls.crt
+sudo systemctl restart bitscan-manager
+```
+
+Open the web UI by the name in the certificate. A CA service that makes its own key, such as AWS Certificate Manager, can't keep the manager's key: every enrolled agent then needs `manager_spki_sha256` set to the new key first.
 
 To add the manager's IP addresses to its certificate, so agents can use `https://<ip>` as `manager_url`, follow [`manager-by-ip.md`](manager-by-ip.md).
 
