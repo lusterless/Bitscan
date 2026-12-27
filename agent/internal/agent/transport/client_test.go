@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -860,6 +861,19 @@ func TestClientClusterAuditRoutes(t *testing.T) {
 	} {
 		if resp, err := c.Do(context.Background(), bad); err == nil || resp.Class != transport.Drop {
 			t.Errorf("%v: resp %+v err %v", bad, resp, err)
+		}
+	}
+}
+
+func TestReason(t *testing.T) {
+	for want, err := range map[string]error{
+		"connection refused":                  fmt.Errorf("secret: %w", syscall.ECONNREFUSED),
+		"the manager's name does not resolve": &net.OpError{Op: "dial", Err: &net.DNSError{Err: "secret", Name: "secret"}},
+		"timed out":                           fmt.Errorf("secret: %w", context.DeadlineExceeded),
+		"the connection failed or broke off":  errors.New("secret"),
+	} {
+		if got := transport.Reason(err); got != want {
+			t.Errorf("Reason(%v) = %q, want %q", err, got, want)
 		}
 	}
 }

@@ -1,11 +1,14 @@
 package transport
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -88,7 +91,23 @@ func IsVerifyError(err error) bool {
 	var ua x509.UnknownAuthorityError
 	var hn x509.HostnameError
 	var ci x509.CertificateInvalidError
-	return errors.Is(err, ErrPinMismatch) || errors.Is(err, ErrManagerKeyChanged) ||
-		errors.Is(err, ErrManagerUntrusted) || errors.As(err, &cv) || errors.As(err, &ua) ||
+	return errors.Is(err, ErrPinMismatch) || errors.As(err, &cv) || errors.As(err, &ua) ||
 		errors.As(err, &hn) || errors.As(err, &ci)
+}
+
+// Reason says in fixed words why no answer came, for the log. The error's own
+// text is never used.
+func Reason(err error) string {
+	var errno syscall.Errno
+	var dns *net.DNSError
+	var ne net.Error
+	switch {
+	case errors.As(err, &dns):
+		return "the manager's name does not resolve"
+	case errors.As(err, &errno):
+		return errno.Error()
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "timed out"
+	}
+	return "the connection failed or broke off"
 }

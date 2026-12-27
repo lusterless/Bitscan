@@ -77,6 +77,20 @@ if command -v dpkg >/dev/null; then
     done
 fi
 
+# an unknown name gives an empty answer, and does not end the script
+v4() { bash -c 'set -euo pipefail; . "$1"; r="$(resolve_v4 "$2")"; echo "r=$r"' _ "$W/v4.sh" "$1" 2>&1; }
+sed -n '/^resolve_v4() /p' "$S" >"$W/v4.sh"
+is "$(v4 mgr.nodns.invalid)" "r=" "an unknown manager name reaches the --manager-ip step"
+is "$(v4 127.0.0.1)" "r=127.0.0.1" "a known one resolves"
+
+# apt remove keeps agent.yaml: install.env then holds only the token, but the package is installed again
+sed -n '/^pkg_installed() {/,/^}/p' "$S" | sed 's/dpkg-query -W/dpkg-query/' >"$W/pkg.sh"
+state() { bash -c '. "$1"; AGENT_YAML=$2; st=$3; dpkg-query() { echo "$st"; }; pkg_installed' _ "$W/pkg.sh" "$W/$1" "$2"; echo $?; }
+is "$(state agent.yaml "install ok installed")" 0 "installed package: re-enrol"
+is "$(state agent.yaml "deinstall ok config-files")" 1 "removed package: install again"
+is "$(state agent.yaml "install ok half-configured")" 1 "half-configured package: install again"
+is "$(state none "install ok installed")" 1 "no agent.yaml: first install"
+
 bash "$S" ca --dir "$W/lab" 10.0.0.5 mgr.example >/dev/null 2>&1; is $? 0 "ca mode issues for an IP address and a name"
 is "$(openssl x509 -in "$W/lab/10.0.0.5.crt" -noout -checkip 10.0.0.5 | grep -c 'does match')" 1 "its IP certificate is valid for the IP address"
 

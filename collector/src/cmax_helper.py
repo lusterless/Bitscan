@@ -26,6 +26,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -35,6 +36,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import IO
 
 CMAX = "/usr/lib/clustermax/bin/cmax"
 WORK_DIR = "/run/cmax-work"
@@ -42,6 +44,7 @@ ALLOWED_USER = "bitscan"
 IDLE_EXIT_S = 30 * 60
 AUDIT_LIMIT_S = 4 * 3600
 TIMEOUT_EXIT = 124
+KILL_WAIT_S = 20.0
 MAX_REQUEST = 4096
 MAX_FILE = 64 * 1024 * 1024
 JOB_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -126,6 +129,57 @@ def audit_environment(
         if slurm_conf:
             env["SLURM_CONF"] = slurm_conf
     return env
+
+
+def _children() -> dict[int, list[int]]:
+    """Every process on the host by its parent's pid."""
+    tree: dict[int, list[int]] = {}
+    for name in os.listdir("/proc"):
+        if name.isdecimal():
+            try:
+                with open(f"/proc/{name}/stat", "rb") as handle:
+                    stat_line = handle.read()
+            except OSError:
+                continue
+            # the name in parentheses may hold spaces and parentheses
+            parent = int(stat_line.rpartition(b")")[2].split()[1])
+            tree.setdefault(parent, []).append(int(name))
+    return tree
+
+
+def kill_descendants(wait_s: float = KILL_WAIT_S) -> bool:
+    """Kills and reaps every process below this one. Orphans count, because
+    main() makes the helper their new parent. False when some are left after
+    wait_s, for example stuck in the kernel."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        tree = _children()
+        direct = tree.get(os.getpid(), [])
+        if not direct:
+            return True
+        todo = list(direct)
+        while todo:
+            pid = todo.pop()
+            todo += tree.get(pid, [])
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        for pid in direct:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except OSError:
+                pass
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+
+
+def adopt_orphans() -> None:
+    """Makes this process the parent of its orphaned descendants."""
+    import ctypes  # Linux only, at start-up
+
+    ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
 
 
 def clear_dir(path: str) -> None:
@@ -233,6 +287,42 @@ class Helper:
         self.clock = clock
         self.lock = threading.Lock()
         self.last_activity = clock()
+        self.stuck = False  # an audit's process could not be killed
+        self.done = threading.Event()  # stuck, and the answer was sent
+
+    def _audit(self, request: Request, env: dict[str, str]) -> tuple[bytes, bytes, int]:
+        """Runs cmax and leaves no process of it behind: one that lived on
+        could use the next audit's kubeconfig."""
+        output: list[bytes] = [b"", b""]
+
+        def read(index: int, stream: IO[bytes]) -> None:
+            with stream:
+                output[index] = stream.read()
+
+        process = subprocess.Popen(
+            audit_command(request.target, self.cmax),
+            cwd=self.work_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert process.stdout is not None and process.stderr is not None
+        readers = [
+            threading.Thread(target=read, args=(i, stream), daemon=True)
+            for i, stream in enumerate((process.stdout, process.stderr))
+        ]
+        for reader in readers:
+            reader.start()
+        try:
+            code = process.wait(self.limit_s)
+        except subprocess.TimeoutExpired:
+            code = TIMEOUT_EXIT
+        finally:
+            self.stuck = not kill_descendants()
+        for reader in readers:
+            reader.join(5)
+        return output[0], output[1], code
 
     def run(self, request: Request, kubeconfig_fd: int | None) -> Outcome:
         """Runs one audit; the caller holds self.lock."""
@@ -242,18 +332,7 @@ class Helper:
             env["KUBECONFIG"] = f"/proc/{os.getpid()}/fd/{kubeconfig_fd}"
         started = _now()
         try:
-            done = subprocess.run(
-                audit_command(request.target, self.cmax),
-                cwd=self.work_dir,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=self.limit_s,
-                check=False,
-            )
-            stdout, stderr, code = done.stdout, done.stderr, done.returncode
-        except subprocess.TimeoutExpired as exc:
-            stdout, stderr, code = exc.stdout or b"", exc.stderr or b"", TIMEOUT_EXIT
+            stdout, stderr, code = self._audit(request, env)
         except OSError as exc:
             stdout, stderr, code = (
                 b"",
@@ -339,6 +418,7 @@ def _drain(conn: socket.socket) -> None:
 
 def serve_connection(helper: Helper, conn: socket.socket, allowed_uid: int) -> None:
     fds: list[int] = []
+    ran = False
     with conn:
         try:
             conn.settimeout(10)
@@ -364,6 +444,7 @@ def serve_connection(helper: Helper, conn: socket.socket, allowed_uid: int) -> N
             if not helper.lock.acquire(blocking=False):
                 conn.sendall(b"BUSY\n")
                 return
+            ran = True
             try:
                 helper.last_activity = helper.clock()
                 outcome = helper.run(request, fds[0] if fds else None)
@@ -372,7 +453,8 @@ def serve_connection(helper: Helper, conn: socket.socket, allowed_uid: int) -> N
                     os.close(fd)
                 fds = []
                 helper.last_activity = helper.clock()
-                helper.lock.release()
+                if not helper.stuck:  # else BUSY until the helper has ended
+                    helper.lock.release()
             conn.settimeout(None)
             conn.sendall(json.dumps(outcome.header).encode() + b"\n")
             for _name, data in outcome.files:
@@ -382,11 +464,15 @@ def serve_connection(helper: Helper, conn: socket.socket, allowed_uid: int) -> N
         finally:
             for fd in fds:
                 os.close(fd)
+            if helper.stuck and ran:
+                helper.done.set()
 
 
 def serve(helper: Helper, listener: socket.socket, allowed_uid: int) -> None:
+    """Returns when idle, or after an audit left a process that cannot be
+    killed: systemd then cleans up the unit, and its socket starts it again."""
     listener.settimeout(5)
-    while True:
+    while not helper.done.is_set():
         try:
             conn, _ = listener.accept()
         except TimeoutError:
@@ -429,6 +515,7 @@ def main(argv: list[str]) -> int:
     import ctypes  # Linux only, at start-up
 
     ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE 0: no core, no ptrace
+    adopt_orphans()
     allowed_uid = pwd.getpwnam(ALLOWED_USER).pw_uid
     listener = systemd_listener()
     helper = Helper(

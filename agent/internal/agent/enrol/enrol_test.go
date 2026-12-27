@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -713,3 +715,42 @@ func TestEnrolNoTokenInOutput(t *testing.T) {
 		t.Error("fixed texts hold a token")
 	}
 }
+
+// Every retried attempt says why in the log, and never shows the token.
+func TestEnrolLogsRetries(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		err        error
+		status     int
+	}{
+		{"unreachable", "reason=\"connection refused\"", fmt.Errorf("dial with bse_x: %w", syscall.ECONNREFUSED), 0},
+		{"wrong pin", "key pin failed verification", transport.ErrPinMismatch, 0},
+		{"manager busy", "status=503", nil, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newEnv(t)
+			tok := "bse_" + strings.Repeat("A", 43)
+			v.writeEnrolToken(t, tok)
+			ctx, cancel := context.WithCancel(context.Background())
+			calls := 0
+			v.e.Client = doerFunc(func() (transport.Response, error) {
+				if calls++; calls == 3 {
+					cancel()
+				}
+				return transport.Response{Class: transport.Retry, Status: tc.status}, tc.err
+			})
+			var out bytes.Buffer
+			v.e.Log = slog.New(slog.NewTextHandler(&out, nil))
+			if _, err := v.e.Start(ctx); err == nil {
+				t.Fatal("Start returned without an answer")
+			}
+			if n := strings.Count(out.String(), tc.want); n != calls || strings.Contains(out.String(), "bse_") {
+				t.Fatalf("%d lines for %d attempts:\n%s", n, calls, out.String())
+			}
+		})
+	}
+}
+
+type doerFunc func() (transport.Response, error)
+
+func (f doerFunc) Do(context.Context, transport.Request) (transport.Response, error) { return f() }

@@ -14,6 +14,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -425,3 +426,69 @@ def test_helper_runs_on_python_3_10() -> None:
         "ExceptionGroup",
     ):
         assert name not in source, name
+
+
+def leaving_cmax(tmp: Path, end: str) -> Path:
+    """A cmax whose detached child records which kubeconfig it can read."""
+    seen = tmp / "seen"
+    child = (
+        "import os, time\n"
+        "while True:\n"
+        "    try: text = open(os.environ['KUBECONFIG']).read()\n"
+        "    except OSError: text = 'none'\n"
+        f"    open({str(seen)!r}, 'a').write(text + chr(10))\n"
+        "    time.sleep(0.05)\n"
+    )
+    script = tmp / "cmax"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True)\n"
+        "print('report', flush=True)\n"
+        "time.sleep(0.5)\n"
+        f"{end}\n"
+    )
+    script.chmod(0o755)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("end", "limit", "code"), [("time.sleep(60)", 1.0, 124), ("sys.exit(0)", 30.0, 0)]
+)
+def test_no_audit_process_outlives_the_run(
+    tmp_path: Path, end: str, limit: float, code: int
+) -> None:
+    helper_mod.adopt_orphans()
+    h, _ = make_helper(tmp_path, limit_s=limit)
+    seen = leaving_cmax(tmp_path, end)
+    fd = sealed_memfd(b"CLUSTER-A")
+    started = time.monotonic()
+    try:
+        out = h.run(helper_mod.Request(JOB, "k8s", {}), fd)
+    finally:
+        os.close(fd)
+    assert time.monotonic() - started < 15
+    assert out.header["exit_code"] == code
+    assert dict(out.files)["report.txt"] == b"report\n"
+    assert not h.stuck
+    before = seen.read_text()
+    assert "CLUSTER-A" in before
+    other = sealed_memfd(b"CLUSTER-B")
+    try:
+        time.sleep(0.5)
+    finally:
+        os.close(other)
+    assert seen.read_text() == before
+
+
+def test_an_unkillable_process_ends_the_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, _ = make_helper(tmp_path)
+    monkeypatch.setattr(helper_mod, "kill_descendants", lambda: False)
+    first, _rest = ask(h, request())
+    assert json.loads(first)["exit_code"] == 0
+    assert ask(h, request())[0].strip() == b"BUSY"
+    listener = socket.socket(socket.AF_UNIX)
+    with listener:
+        helper_mod.serve(h, listener, os.getuid())  # returns at once

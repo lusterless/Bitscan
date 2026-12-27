@@ -8,11 +8,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -36,6 +36,10 @@ var version string
 // shutdownGrace is how long in-flight calls get after SIGTERM (plan TASK-101).
 const shutdownGrace = 5 * time.Second
 
+// memoryLimit makes the garbage collector work harder before the unit's
+// MemoryMax=128M is reached: one ClusterMAX file alone may take 64 MiB.
+const memoryLimit = 104 << 20
+
 func main() { os.Exit(run()) }
 
 // run returns the exit code: 1 for a start-up refusal, 0 after SIGTERM or
@@ -44,6 +48,7 @@ func main() { os.Exit(run()) }
 func run() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
+	debug.SetMemoryLimit(memoryLimit)
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if version == "" {
 		log.Error("start-up refused: the binary was built without a version")
@@ -72,7 +77,7 @@ func run() int {
 		return refuse(log, err)
 	}
 	defer func() { _ = store.Close() }()
-	tlsCfg, err := managerTLS(cfg, store, log)
+	tlsCfg, err := managerTLS(cfg, log)
 	if err != nil {
 		return refuse(log, err)
 	}
@@ -86,7 +91,7 @@ func run() int {
 		return refuse(log, err)
 	}
 
-	enroller := &enrol.Enroller{Client: client, Store: store, MachineID: machineID, AgentVersion: version, Clock: clock}
+	enroller := &enrol.Enroller{Client: client, Store: store, MachineID: machineID, AgentVersion: version, Clock: clock, Log: log}
 	res, err := enroller.Start(ctx)
 	switch {
 	case ctx.Err() != nil:
@@ -157,17 +162,17 @@ func run() int {
 	return 0
 }
 
-// managerTLS picks how the manager is trusted (TS §3.2 Transport): by its CA
-// when ca_file is set, otherwise by its key, which is recorded on the first
-// connection while enroll.token exists.
-func managerTLS(cfg config.Config, store *state.Store, log *slog.Logger) (*tls.Config, error) {
+// managerTLS picks how the manager is checked (owner decision 2026-12-27): by
+// its CA when ca_file is set, by its key when manager_spki_sha256 is set, and
+// otherwise not at all. Nothing about the manager is ever recorded.
+func managerTLS(cfg config.Config, log *slog.Logger) (*tls.Config, error) {
 	if cfg.CAFile != "" {
 		return transport.NewTLSConfig(cfg.CAFile, cfg.ManagerSPKISHA256, "")
 	}
-	_, enrolErr := store.EnrolToken()
-	_, tokenErr := store.Token()
-	host := transport.HostState{Enrolling: enrolErr == nil, Enrolled: !errors.Is(tokenErr, fs.ErrNotExist)}
-	return transport.NewFirstUseConfig(cfg.ManagerURL, cfg.ManagerSPKISHA256, store, host, log)
+	if cfg.ManagerSPKISHA256 == "" {
+		log.Warn("the manager's certificate is not checked; set ca_file or manager_spki_sha256 to check it")
+	}
+	return transport.NewNoCAConfig(cfg.ManagerSPKISHA256)
 }
 
 // refuse logs one start-up refusal and returns exit code 1. The error texts

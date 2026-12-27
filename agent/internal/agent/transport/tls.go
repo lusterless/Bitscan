@@ -1,5 +1,6 @@
-// Package transport is the agent's only way to reach the manager: HTTPS with
-// verified TLS (TS §3.2 Transport, §8.1) and, from TASK-093, the HTTP client.
+// Package transport is the agent's only way to reach the manager: HTTPS (TS
+// §3.2 Transport, §8.1), where the manager is checked only when ca_file or
+// manager_spki_sha256 is set, and, from TASK-093, the HTTP client.
 package transport
 
 import (
@@ -18,7 +19,7 @@ import (
 // not match manager_spki_sha256.
 var ErrPinMismatch = errors.New("transport: the manager's key does not match manager_spki_sha256")
 
-// NewTLSConfig builds the client TLS configuration (#79):
+// NewTLSConfig builds the client TLS configuration for a ca_file (#79):
 //   - TLS 1.2 at least; Go's defaults prefer TLS 1.3;
 //   - the manager certificate and host name are always verified: against the
 //     system store when caFile is empty, otherwise against that file's CAs only;

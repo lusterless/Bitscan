@@ -2,7 +2,7 @@
 
 This runbook moves existing agents from a manager host name (`mgr.example`) to the manager's IP addresses. It also covers a manager reached at two addresses, for example an internal one and a public one. The agent and manager code need no change: `manager_url` accepts `https://<ip>[:port]`, and an agent with a `ca_file` checks that the manager's certificate lists that IP.
 
-**Agents without a `ca_file`** that recorded the manager's key when they enrolled (0.8.0 or later), or that have `manager_spki_sha256` set, check only that key. For them skip sections 2 to 7: change `manager_url` and restart the agent (sections 8 to 11). `sudo test -s /var/lib/bitscan-agent/manager_key.sha256 && echo recorded` shows whether an agent recorded a key.
+**Agents without a `ca_file`** do not check the address in the certificate: with `manager_spki_sha256` they check only the manager's key, and without it nothing. For them skip sections 2 to 7: change `manager_url` and restart the agent (sections 8 to 11).
 
 The examples use these addresses. Replace them with yours:
 

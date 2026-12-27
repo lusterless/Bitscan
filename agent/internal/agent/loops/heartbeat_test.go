@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -853,5 +854,27 @@ func TestHeartbeatLogsNoSecrets(t *testing.T) {
 	}
 	if !strings.Contains(logs, string(agentID)) {
 		t.Fatalf("log lines carry no agent_id:\n%s", logs)
+	}
+}
+
+// A lost manager is logged once, and again when it answers.
+func TestUnreachableManagerIsLoggedOnce(t *testing.T) {
+	h := newHarness(t, func(n int, _ transport.Request) reply {
+		if n >= 2 && n <= 4 {
+			return reply{err: fmt.Errorf("dial: %w", syscall.ECONNREFUSED)}
+		}
+		return reply{status: 503}
+	})
+	req := transport.Request{Op: transport.OpHeartbeat}
+	for i := range 7 {
+		_, _ = h.run.Call(context.Background(), req)
+		down := strings.Count(h.logs.String(), "no answer from the manager")
+		up := strings.Count(h.logs.String(), "the manager answers again")
+		if down > 1 || up > down || up > 1 {
+			t.Fatalf("after call %d: %d down, %d up:\n%s", i, down, up, h.logs.String())
+		}
+	}
+	if s := h.logs.String(); !strings.Contains(s, "connection refused") || !strings.Contains(s, "answers again") {
+		t.Fatalf("log: %s", s)
 	}
 }

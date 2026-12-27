@@ -114,8 +114,9 @@ func TestPoolTwoAtOnceInPullOrder(t *testing.T) {
 		jobs = append(jobs, policyJob(uid(700+i), pickup, i))
 	}
 	newPullHarness(t, pullOnce(t, jobs...), g)
-	if a, b := g.next(t), g.next(t); a != uid(701) || b != uid(702) {
-		t.Fatalf("first two started %s %s, want 701 702", a, b)
+	// The first two run side by side, so either may reach the handler first.
+	if a, b := g.next(t), g.next(t); min(a, b) != uid(701) || max(a, b) != uid(702) {
+		t.Fatalf("first two started %s %s, want 701 and 702", a, b)
 	}
 	g.none(t)
 	for i := 1; i <= 3; i++ {
@@ -140,8 +141,8 @@ func TestPoolSamePolicyWaits(t *testing.T) {
 	newPullHarness(t, pullOnce(t,
 		policyJob(uid(711), pickup, 1), policyJob(uid(712), pickup, 2), policyJob(uid(713), pickup, 1),
 		policyJob(uid(714), pickup, 3), policyJob(uid(715), pickup, 1)), g)
-	if a, b := g.next(t), g.next(t); a != uid(711) || b != uid(712) {
-		t.Fatalf("started %s %s, want 711 712", a, b)
+	if a, b := g.next(t), g.next(t); min(a, b) != uid(711) || max(a, b) != uid(712) {
+		t.Fatalf("started %s %s, want 711 and 712", a, b)
 	}
 	// B ends: A2 still waits for A1, so C (another policy) starts.
 	close(g.gate(uid(712)))

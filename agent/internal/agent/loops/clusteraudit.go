@@ -59,13 +59,13 @@ func (c *ClusterAudit) Handle(ctx context.Context, job wire.Job) {
 	c.Sender.Wake() // the start notice (TS §3.3)
 	set, err := redact.Compile(job.RedactionPatterns)
 	var ans cmaxclient.Answer
-	var report, runLog string
+	var rep cmaxReport
 	var files []auditFile
 	switch {
 	case err != nil:
 		err = &cmaxclient.Failure{Word: "redaction patterns refused"}
 	default:
-		ans, err = c.audit(ctx, job, set, &report, &runLog, &files)
+		ans, err = c.audit(ctx, job, set, &rep, &files)
 	}
 	if ctx.Err() != nil {
 		return // left unfinished: no final batch (#131 (d))
@@ -74,14 +74,14 @@ func (c *ClusterAudit) Handle(ctx context.Context, job wire.Job) {
 	if err != nil && !errors.As(err, &f) {
 		f = &cmaxclient.Failure{Word: "broken"}
 	}
-	c.spoolRun(job, set, ans, f, report, runLog)
+	c.spoolRun(job, set, ans, f, rep)
 	c.Sender.Wake()
 	c.upload(ctx, job.JobID, files, deadline)
 }
 
 // audit fetches the kubeconfig when the job has one, runs the audit and
 // keeps the redacted files. The kubeconfig bytes are cleared when it returns.
-func (c *ClusterAudit) audit(ctx context.Context, job wire.Job, set *redact.Set, report, runLog *string, files *[]auditFile) (cmaxclient.Answer, error) {
+func (c *ClusterAudit) audit(ctx context.Context, job wire.Job, set *redact.Set, rep *cmaxReport, files *[]auditFile) (cmaxclient.Answer, error) {
 	r := c.Run
 	cm := job.Cmax
 	var kube []byte
@@ -102,9 +102,9 @@ func (c *ClusterAudit) audit(ctx context.Context, job wire.Job, set *redact.Set,
 		red, cut := set.ApplyFile(raw, cmaxclient.MaxFile)
 		switch fi.Name {
 		case "report.txt":
-			*report = string(red)
+			rep.checks, rep.header = parseCmaxChecks(red), parseCmaxHeader(red)
 		case "run.log":
-			*runLog = string(red)
+			rep.errorLine = findCmaxError(red)
 		}
 		gz, err := gzipBytes(red)
 		if err != nil {
@@ -117,7 +117,7 @@ func (c *ClusterAudit) audit(ctx context.Context, job wire.Job, set *redact.Set,
 
 // spoolRun stores one result per check (exit code 0, TS §6.5) and the run
 // summary, then finishes the job.
-func (c *ClusterAudit) spoolRun(job wire.Job, set *redact.Set, ans cmaxclient.Answer, f *cmaxclient.Failure, report, runLog string) {
+func (c *ClusterAudit) spoolRun(job wire.Job, set *redact.Set, ans cmaxclient.Answer, f *cmaxclient.Failure, rep cmaxReport) {
 	r := c.Run
 	now := wire.NewTime(r.Clock().Now())
 	started, finished := ans.StartedAt, ans.FinishedAt
@@ -128,7 +128,7 @@ func (c *ClusterAudit) spoolRun(job wire.Job, set *redact.Set, ans cmaxclient.An
 		started, finished, exit = now, now, -1
 		errorLine = "cmax-helper: " + f.Word
 	case exit != 0:
-		errorLine = cmaxErrorLine(runLog, exit)
+		errorLine = cmaxErrorLine(rep.errorLine, exit)
 	}
 	if set != nil && errorLine != "" {
 		errorLine, _ = set.Apply(redact.Captured{Data: []byte(errorLine)}, redact.Stderr)
@@ -139,19 +139,21 @@ func (c *ClusterAudit) spoolRun(job wire.Job, set *redact.Set, ans cmaxclient.An
 		secs := int64(finished.Time().Sub(started.Time()) / time.Second)
 		status = fmt.Sprintf("ok %d %s", max(secs, 0), ans.CmaxVersion)
 	}
-	checks := parseCmaxChecks(report)
 	zero := int64(0)
 	lost := 0
 	for _, ch := range job.Cmax.Checks {
 		var text string
 		switch ch.CheckID {
 		case "header":
-			text = parseCmaxHeader(report)
+			text = rep.header
+			if text == "" {
+				text = cmaxNoHeader
+			}
 		case "status":
 			text = status
 		default:
 			var ok bool
-			if text, ok = checks[ch.CheckID]; !ok {
+			if text, ok = rep.checks[ch.CheckID]; !ok {
 				text = "MISSING " + ch.CheckID + " is not in the ClusterMAX report"
 			}
 		}
