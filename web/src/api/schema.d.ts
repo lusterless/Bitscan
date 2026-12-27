@@ -1400,7 +1400,7 @@ export interface components {
        * Expires In Hours
        * @default 24
        */
-      expires_in_hours: number;
+      expires_in_hours: number | null;
       /**
        * Max Uses
        * @default 1
@@ -1445,11 +1445,8 @@ export interface components {
        * Format: date-time
        */
       created_at: string;
-      /**
-       * Expires At
-       * Format: date-time
-       */
-      expires_at: string;
+      /** Expires At */
+      expires_at: string | null;
       /** Max Uses */
       max_uses: number;
       /** Token */
@@ -2944,11 +2941,8 @@ export interface components {
       created_at: string;
       /** Created By */
       created_by: number;
-      /**
-       * Expires At
-       * Format: date-time
-       */
-      expires_at: string;
+      /** Expires At */
+      expires_at: string | null;
       /** Max Uses */
       max_uses: number;
       /** Revoked At */

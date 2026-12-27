@@ -967,11 +967,18 @@
             "type": "boolean"
           },
           "expires_in_hours": {
+            "anyOf": [
+              {
+                "maximum": 720.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "default": 24,
-            "maximum": 720.0,
-            "minimum": 1.0,
-            "title": "Expires In Hours",
-            "type": "integer"
+            "title": "Expires In Hours"
           },
           "max_uses": {
             "default": 1,
@@ -1076,9 +1083,16 @@
             "type": "string"
           },
           "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
           },
           "max_uses": {
             "title": "Max Uses",
@@ -5504,9 +5518,16 @@
             "type": "integer"
           },
           "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
           },
           "max_uses": {
             "title": "Max Uses",

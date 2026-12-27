@@ -300,6 +300,10 @@ POST_M11_PINS = {
     "db/migrations/versions/m0008_cluster_audit.py": (
         "f35ba5724a126a1702eb1061e1075e8af794d43dce98a20a0c2c6e3f0773c41c"
     ),
+    # Enrolment tokens without expiry (owner decision 2026-12-27).
+    "db/migrations/versions/m0009_token_no_expiry.py": (
+        "d53ecdde6aa7bd769fc90e1a9c45ff43fce6e64713162eaa81f5c85cd772db57"
+    ),
 }
 PINS = {**FROZEN, **POST_M11_PINS}
 

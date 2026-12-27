@@ -219,9 +219,7 @@ def test_enrollment_token_limits_and_defaults(fl: Conn) -> None:
         with fl.transaction():
             enrol_token(fl, max_uses=2, uses=3)
     enrol_token(fl, max_uses=2, uses=2)
-    with pytest.raises(psycopg.errors.NotNullViolation):
-        with fl.transaction():
-            enrol_token(fl, expires_at=None)
+    enrol_token(fl, expires_at=None)  # no expiry (owner decision 2026-12-27)
     assert (
         state(fl, "UPDATE enrollment_token SET uses = 2 WHERE token_id = %s", (tid,))
         == "23514"

@@ -41,7 +41,7 @@ class EnrolmentTokenRow:
     uses: int
     auto_approve: bool
     allowed_cidrs: list[str] | None
-    expires_at: datetime
+    expires_at: datetime | None  # None = no expiry
     revoked_at: datetime | None
     created_by: int
     created_at: datetime
@@ -100,7 +100,7 @@ class EnrolmentRepo:
         max_uses: int,
         auto_approve: bool,
         allowed_cidrs: list[str] | None,
-        expires_at: datetime,
+        expires_at: datetime | None,
         created_by: int,
         now: datetime,
     ) -> int:
@@ -129,7 +129,8 @@ class EnrolmentRepo:
         refusal alike; nothing changes then."""
         row = self._conn.execute(
             "UPDATE enrollment_token SET uses = uses + 1 WHERE token_hash = %s"
-            " AND uses < max_uses AND revoked_at IS NULL AND expires_at > %s"
+            " AND uses < max_uses AND revoked_at IS NULL"
+            " AND (expires_at IS NULL OR expires_at > %s)"
             " AND (allowed_cidrs IS NULL OR CAST(%s AS inet) <<= ANY (allowed_cidrs))"
             " RETURNING token_id, auto_approve",
             (token_hash, now, source_ip),

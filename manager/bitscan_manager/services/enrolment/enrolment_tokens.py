@@ -2,11 +2,13 @@
 REQ-067; #68, #71; plan work/plans/TASK-067.md).
 
 An admin with a TOTP-verified session creates a bse_ token: max_uses 1–10,000
-(default 1), an expiry (default 24 h, at most 720 h), optional allowed_cidrs
-(None = any source) and auto_approve (default off). The token is returned
+(default 1), an expiry (default 24 h, at most 720 h) or none, optional
+allowed_cidrs (None = any source) and auto_approve (default off). A token
+without expiry works until it is revoked or used up (owner decision
+2026-12-27). The token is returned
 once; only its SHA-256 hash is stored. Delete revokes it and keeps the row.
-Every create and revoke writes one audit entry; a create with auto_approve
-or more than 100 uses writes that entry as an enrolment_token_risky alert
+Every create and revoke writes one audit entry; a create with auto_approve,
+more than 100 uses or no expiry writes that entry as an enrolment_token_risky alert
 instead (one entry per event, #71).
 """
 
@@ -31,7 +33,7 @@ class TokenStore(Protocol):  # repositories.enrolment.EnrolmentRepo
         max_uses: int,
         auto_approve: bool,
         allowed_cidrs: list[str] | None,
-        expires_at: datetime,
+        expires_at: datetime | None,
         created_by: int,
         now: datetime,
     ) -> int: ...
@@ -90,19 +92,24 @@ def create_token(
     *,
     admin_id: int,
     max_uses: int,
-    expires_in_hours: int,
+    expires_in_hours: int | None,
     allowed_cidrs: Sequence[str] | None,
     auto_approve: bool,
     now: datetime,
 ) -> CreatedToken:
     cidrs = check_cidrs(allowed_cidrs)  # before anything is written
+    no_expiry = expires_in_hours is None
     token = new_agent_token(AgentTokenKind.ENROLMENT)
     token_id = store.insert_token(
         token_hash=token_hash(token),
         max_uses=max_uses,
         auto_approve=auto_approve,
         allowed_cidrs=cidrs,
-        expires_at=now + timedelta(hours=expires_in_hours),
+        expires_at=(
+            None
+            if expires_in_hours is None
+            else now + timedelta(hours=expires_in_hours)
+        ),
         created_by=admin_id,
         now=now,
     )
@@ -114,13 +121,17 @@ def create_token(
         "max_uses": max_uses,
         "auto_approve": auto_approve,
         "allowed_cidrs": cidrs,
-        "expires_at": row.expires_at.isoformat(),
+        "expires_at": None if row.expires_at is None else row.expires_at.isoformat(),
     }
     over = max_uses > RISKY_USES
-    if auto_approve or over:
+    if auto_approve or over or no_expiry:
         risky = {
             **detail,
-            "risky": {"auto_approve": auto_approve, "over_100_uses": over},
+            "risky": {
+                "auto_approve": auto_approve,
+                "over_100_uses": over,
+                "no_expiry": no_expiry,
+            },
         }
         audit.alert(
             "enrolment_token_risky", actor, "enrollment_token.create", target, risky
