@@ -35,7 +35,7 @@ Table map: TS §5.1. Schema, grants and bootstrap: TS §5.2 (implement the DDL e
 - `scan_result.job_created_at` must equal `scan_job.created_at`; a trigger rejects anything else.
 - `policy.source_file` is UNIQUE (path relative to the bits folder). A deleted policy's `source_file` becomes `deleted/<policy_id>`; `deleted_at` marks a soft delete and the row is kept. `policy` has `policy_status` (effective), `file_status` and `status_overridden` (default false).
 - `plugin.owner_policy_id` is NOT NULL; `plugin.timeout_s` defaults to 60 with CHECK 1–600.
-- `enrollment_token`: `max_uses` is 1–10,000 (default 1) and `uses <= max_uses` (default 0); `auto_approve` defaults to false; `allowed_cidrs` NULL means any source; `expires_at` is NOT NULL. Increment atomically with `UPDATE … WHERE uses < max_uses RETURNING`.
+- `enrollment_token`: `max_uses` is 1–10,000 (default 1) and `uses <= max_uses` (default 0); `auto_approve` defaults to false; `allowed_cidrs` NULL means any source; `expires_at` NULL means no expiry (owner decision 2026-12-27). Increment atomically with `UPDATE … WHERE uses < max_uses RETURNING`.
 - Token hashes are `CHAR(64) NOT NULL UNIQUE` SHA-256 values, never tokens: `agent.token_hash`, `enrollment_token.token_hash`, `enrollment_request.new_token_hash`, `user_token.token_hash`. `agent.machine_id` is `CHAR(32) NOT NULL UNIQUE`.
 - `agent_status` is `awaiting_approval`, `enrolled` (approved, no heartbeat yet), `online`, `stale`, `offline`, `decommissioned`. `user_role` is `viewer`, `operator`, `admin` (default `viewer`).
 - `user_token`: API tokens can never be `totp_verified` (`CHECK (kind = 'session' OR NOT totp_verified)`).
