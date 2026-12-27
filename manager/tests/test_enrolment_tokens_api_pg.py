@@ -196,6 +196,41 @@ def test_cidrs_are_stored_as_networks(env: Env) -> None:
     assert r.json()["allowed_cidrs"] == many
 
 
+def test_no_expiry_works_until_revoked(env: Env) -> None:
+    """Owner decision 2026-12-27: null expiry, bound to its networks, ends on
+    revoke only."""
+    _, tok = env.admin()
+    r = create(env, tok, {"expires_in_hours": None, "allowed_cidrs": ["10.0.0.0/8"]})
+    assert r.status_code == 201, r.text
+    made = r.json()
+    assert made["expires_at"] is None and list(made) == CREATE_KEYS
+    path = f"{ROUTE}/{made['token_id']}"
+    assert env.call("GET", tok, path).json()["expires_at"] is None
+
+    def use(ip: str) -> bool:
+        with env.conn() as c, c.transaction(force_rollback=True):
+            later = env.clock.now() + timedelta(days=3650)
+            repo = EnrolmentRepo(c)
+            return repo.use_token(token_hash(made["token"]), ip, later) is not None
+
+    assert use("10.1.2.3") and not use("192.0.2.1")
+    assert env.call("DELETE", tok, path).status_code == 204
+    assert not use("10.1.2.3")
+
+
+@pytest.mark.parametrize("cidrs", [None, ["0.0.0.0/0", "::/0"]])
+def test_no_expiry_from_any_source(env: Env, cidrs: Any) -> None:
+    """allowed_cidrs stays optional, as for a token with an expiry."""
+    _, tok = env.admin()
+    r = create(env, tok, {"expires_in_hours": None, "allowed_cidrs": cidrs})
+    assert r.status_code == 201, r.text
+    assert (r.json()["expires_at"], r.json()["allowed_cidrs"]) == (None, cidrs)
+    for ip in ("192.0.2.1", "2001:db8::1"):
+        with env.conn() as c, c.transaction(force_rollback=True):
+            th = token_hash(r.json()["token"])
+            assert EnrolmentRepo(c).use_token(th, ip, env.clock.now()) is not None
+
+
 # ------------------------------------------------------------ CHK-M3-191
 
 
@@ -203,7 +238,7 @@ def _bad_bodies() -> list[tuple[str, Any]]:
     out: list[tuple[str, Any]] = []
     table: dict[str, list[Any]] = {
         "max_uses": [0, 10_001, -1, True, 1.5, "5", None, 2**63],
-        "expires_in_hours": [0, 721, -24, True, 24.0, "24", None],
+        "expires_in_hours": [0, 721, -24, True, 24.0, "24"],
         "auto_approve": ["true", 1, 0, None],
         "allowed_cidrs": [
             "10.0.0.0/8",
@@ -378,11 +413,21 @@ def test_no_issued_token_at_rest(env: Env, migrated_db: PgServer) -> None:
 @pytest.mark.parametrize(
     ("body", "flags"),
     [
-        ({"auto_approve": True}, {"auto_approve": True, "over_100_uses": False}),
-        ({"max_uses": 101}, {"auto_approve": False, "over_100_uses": True}),
+        (
+            {"auto_approve": True},
+            {"auto_approve": True, "over_100_uses": False, "no_expiry": False},
+        ),
+        (
+            {"expires_in_hours": None},
+            {"auto_approve": False, "over_100_uses": False, "no_expiry": True},
+        ),
+        (
+            {"max_uses": 101},
+            {"auto_approve": False, "over_100_uses": True, "no_expiry": False},
+        ),
         (
             {"auto_approve": True, "max_uses": 10_000},
-            {"auto_approve": True, "over_100_uses": True},
+            {"auto_approve": True, "over_100_uses": True, "no_expiry": False},
         ),
         ({"max_uses": 100}, None),
         ({"max_uses": 1, "auto_approve": False}, None),

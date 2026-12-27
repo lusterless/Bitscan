@@ -6,7 +6,7 @@ Bitscan inventories your Ubuntu endpoints and runs compliance checks written in 
 
 | | |
 |---|---|
-| **Current release** | manager `0.8.1`, agent package `0.8.1-1` |
+| **Current release** | manager `0.8.2`, agent package `0.8.2-1` |
 | **Manager host** | Ubuntu 24.04, amd64 |
 | **Agent hosts** | Ubuntu 22.04 or 24.04, amd64, cgroup v2 |
 
@@ -107,8 +107,8 @@ The commands below use the script. Each script mode runs the matching runbook se
 
 From the release page, download into one folder:
 
-- Manager: `bitscan_manager-0.8.1-py3-none-any.whl`, `bitscan-manager-0.8.1-requirements.txt` and the four unit files (`bitscan-manager.service`, `bitscan-manager-migrate.service`, `bitscan-manager-maintain.service`, `bitscan-manager-maintain.timer`).
-- Agent: `bitscan-agent_0.8.1-1_amd64.deb`.
+- Manager: `bitscan_manager-0.8.2-py3-none-any.whl`, `bitscan-manager-0.8.2-requirements.txt` and the four unit files (`bitscan-manager.service`, `bitscan-manager-migrate.service`, `bitscan-manager-maintain.service`, `bitscan-manager-maintain.timer`).
+- Agent: `bitscan-agent_0.8.2-1_amd64.deb`.
 
 Copy the `SHA256SUMS` **text from the release notes** into a file named `SHA256SUMS` next to them. Do not use the `SHA256SUMS` file attached to the release: it comes from the same host as the downloads.
 
@@ -192,13 +192,13 @@ Sensitive actions (approving hosts, creating tokens, managing users) need this T
 | Field | Range | Advice |
 |---|---|---|
 | `max_uses` | 1 to 10,000 | One per host where you can; the host count for a scripted rollout |
-| Expiry | 1 to 720 hours | Keep it short |
+| Expiry | 1 to 720 hours, or none | Keep it short; no expiry is for automated VM builds and raises an alert |
 | `allowed_cidrs` | up to 64 networks | Set it on shared tokens |
 | `auto_approve` | off by default | Leave off unless you need it; it raises an alert |
 
 ### 7. Install an agent
 
-On each agent host, as root, with `bitscan-agent_0.8.1-1_amd64.deb` and `SHA256SUMS` in `release/`:
+On each agent host, as root, with `bitscan-agent_0.8.2-1_amd64.deb` and `SHA256SUMS` in `release/`:
 
 ```sh
 sudo deploy/scripts/bitscan-setup.sh agent --host <manager address> --release-dir release/

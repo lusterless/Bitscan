@@ -445,9 +445,17 @@ def test_create_token_stores_only_the_hash_and_audits() -> None:
 @pytest.mark.parametrize(
     ("auto", "uses", "risky"),
     [
-        (True, 1, {"auto_approve": True, "over_100_uses": False}),
-        (False, 101, {"auto_approve": False, "over_100_uses": True}),
-        (True, 10000, {"auto_approve": True, "over_100_uses": True}),
+        (True, 1, {"auto_approve": True, "over_100_uses": False, "no_expiry": False}),
+        (
+            False,
+            101,
+            {"auto_approve": False, "over_100_uses": True, "no_expiry": False},
+        ),
+        (
+            True,
+            10000,
+            {"auto_approve": True, "over_100_uses": True, "no_expiry": False},
+        ),
         (False, 100, None),
     ],
 )

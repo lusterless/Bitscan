@@ -33,7 +33,7 @@ Bitscan is a manager + agent platform that inventories Ubuntu/Debian endpoints a
 - **No signing** of `.bit` files or jobs. Jobs are trusted because they arrive over TLS in reply to the agent's own authenticated request. The resulting risks are accepted and documented (TS §3.7, §8.1). Do not add signing, manifests or job signatures.
 - **No policy approval or diff workflow.** An admin uploads a `.bit` (web session or API token) and it is live immediately.
 - `<PolicyName>` is the policy's name and unique key. File names are never used as names.
-- Each agent has its own `bsa_` token. A `bse_` enrolment token may be shared by many installs, for example in an org install script: `max_uses` 1–10,000, a required expiry, optional `allowed_cidrs`, `auto_approve` default off.
+- Each agent has its own `bsa_` token. A `bse_` enrolment token may be shared by many installs, for example in an org install script: `max_uses` 1–10,000, an expiry or none (owner decision 2026-12-27), optional `allowed_cidrs`, `auto_approve` default off.
 - API tokens are created only from a web session or the server CLI, never with an API token.
 - The delete-policy API exists: `DELETE /policies/{id}` (admin, TOTP session).
 - Agents need only the manager's address and port, no CA file (owner decision 2026-12-27, TS §3.2): any manager certificate is accepted and neither it nor its key is ever stored, so changing it never needs a change or a re-enrolment on agents. `ca_file` and `manager_spki_sha256` stay optional; either one makes the agent check the manager. There is no signed APT repository in v1.

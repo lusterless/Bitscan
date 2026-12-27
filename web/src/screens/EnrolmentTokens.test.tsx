@@ -34,7 +34,7 @@ interface Token {
   token_id: number;
   max_uses: number;
   uses: number;
-  expires_at: string;
+  expires_at: string | null;
   allowed_cidrs: string[] | null;
   auto_approve: boolean;
   created_by: number;
@@ -79,12 +79,15 @@ function tokenServer(
       });
     }
     if (call.path === LIST && call.method === "POST") {
-      const b = JSON.parse(call.body) as Token;
+      const b = JSON.parse(call.body) as Token & {
+        expires_in_hours: number | null;
+      };
       const t = token(900 + tokens.length, {
         max_uses: b.max_uses,
         allowed_cidrs: b.allowed_cidrs,
         auto_approve: b.auto_approve,
         uses: 0,
+        ...(b.expires_in_hours === null ? { expires_at: null } : {}),
       });
       tokens.unshift(t);
       return json(201, { ...t, token: BSE });
@@ -219,6 +222,28 @@ describe("CHK-M5-220 the create form", () => {
     );
   });
 
+  it("no expiry posts null and shows never", async () => {
+    tokenServer([]);
+    await mount();
+    fireEvent.click(
+      screen.getByLabelText("No expiry: works until revoked or used up"),
+    );
+    const hours = screen.getByLabelText("Expires in hours (1 to 720)");
+    expect((hours as HTMLInputElement).disabled).toBe(true);
+    await create();
+    expect(posted()).toEqual([
+      {
+        max_uses: 1,
+        expires_in_hours: null,
+        allowed_cidrs: null,
+        auto_approve: false,
+      },
+    ]);
+    const result = screen.getByRole("region", { name: "New enrolment token" });
+    expect(result.textContent).toContain("no expiry");
+    expect(screen.getByRole("cell", { name: "never" })).toBeTruthy();
+  });
+
   it("the lower bounds 1 and 1 are accepted", async () => {
     tokenServer([]);
     await mount();
@@ -246,7 +271,7 @@ describe("CHK-M5-221 hint and alert note", () => {
       "A multi-use token should set max uses to the expected number of hosts and set allowed CIDRs.",
     );
     expect(text).toContain(
-      "Creating a token with auto-approve or more than 100 uses raises an alert.",
+      "Creating a token with auto-approve, more than 100 uses or no expiry raises an alert.",
     );
     expect(
       (screen.getByLabelText("Auto-approve new hosts") as HTMLInputElement)

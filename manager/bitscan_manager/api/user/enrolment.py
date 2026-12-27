@@ -51,7 +51,8 @@ _BASE = (401, 403, 429, 503)
 class CreateToken(BaseModel):
     model_config = ConfigDict(extra="forbid")
     max_uses: StrictInt = Field(default=1, ge=1, le=10_000)
-    expires_in_hours: StrictInt = Field(default=24, ge=1, le=720)
+    # null = no expiry: works until revoked or used up (TS §3.2)
+    expires_in_hours: Annotated[StrictInt, Field(ge=1, le=720)] | None = 24
     allowed_cidrs: list[StrictStr] | None = Field(
         default=None, min_length=1, max_length=service.MAX_CIDRS
     )
@@ -64,7 +65,7 @@ class TokenItem(BaseModel):
     uses: int
     auto_approve: bool
     allowed_cidrs: list[str] | None
-    expires_at: UtcDatetime
+    expires_at: UtcDatetime | None  # null = no expiry
     created_at: UtcDatetime
     revoked_at: UtcDatetime | None
     created_by: int
@@ -77,7 +78,7 @@ class CreatedToken(BaseModel):
     uses: int
     auto_approve: bool
     allowed_cidrs: list[str] | None
-    expires_at: UtcDatetime
+    expires_at: UtcDatetime | None  # null = no expiry
     created_at: UtcDatetime
 
 

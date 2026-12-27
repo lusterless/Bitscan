@@ -36,6 +36,7 @@ function cidrList(text: string): string[] | null {
 export function EnrolmentTokens() {
   const [maxUses, setMaxUses] = useState("1");
   const [hours, setHours] = useState("24");
+  const [noExpiry, setNoExpiry] = useState(false);
   const [cidrs, setCidrs] = useState("");
   const [autoApprove, setAutoApprove] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -86,8 +87,8 @@ export function EnrolmentTokens() {
   function create(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const max_uses = wholeNumber(maxUses, 1, 10_000);
-    const expires_in_hours = wholeNumber(hours, 1, 720);
-    if (max_uses === null || expires_in_hours === null) {
+    const expires_in_hours = noExpiry ? null : wholeNumber(hours, 1, 720);
+    if (max_uses === null || (!noExpiry && expires_in_hours === null)) {
       setNote("Max uses must be 1 to 10,000 and the expiry 1 to 720 hours.");
       return;
     }
@@ -125,8 +126,8 @@ export function EnrolmentTokens() {
         <div>
           <h1>Enrolment tokens</h1>
           <p className="page-subtitle">
-            Tokens let new hosts enrol. Each token has a use limit and an
-            expiry, and can be limited to CIDRs.
+            Tokens let new hosts enrol. Each token has a use limit, an expiry or
+            none, and can be limited to CIDRs.
           </p>
         </div>
       </div>
@@ -173,8 +174,11 @@ export function EnrolmentTokens() {
               </span>
             )}
             <p className="muted">
-              Token {created.token_id}: up to {created.max_uses} uses, expires{" "}
-              {formatTime(created.expires_at)}.
+              Token {created.token_id}: up to {created.max_uses} uses,{" "}
+              {created.expires_at === null
+                ? "no expiry"
+                : `expires ${formatTime(created.expires_at)}`}
+              .
             </p>
             <button
               type="button"
@@ -199,8 +203,8 @@ export function EnrolmentTokens() {
               hosts and set allowed CIDRs.
             </p>
             <p className="hint">
-              Creating a token with auto-approve or more than 100 uses raises an
-              alert.
+              Creating a token with auto-approve, more than 100 uses or no
+              expiry raises an alert.
             </p>
             <label>
               Max uses (1 to 10,000)
@@ -221,10 +225,21 @@ export function EnrolmentTokens() {
                 min={1}
                 max={720}
                 value={hours}
+                disabled={noExpiry}
                 onChange={(event) => {
                   setHours(event.target.value);
                 }}
               />
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={noExpiry}
+                onChange={(event) => {
+                  setNoExpiry(event.target.checked);
+                }}
+              />
+              No expiry: works until revoked or used up
             </label>
             <label>
               Allowed CIDRs (optional, one per line)
@@ -287,7 +302,11 @@ export function EnrolmentTokens() {
                       <td className="wrap">
                         {item.allowed_cidrs?.join(", ") ?? "any"}
                       </td>
-                      <td>{formatTime(item.expires_at)}</td>
+                      <td>
+                        {item.expires_at === null
+                          ? "never"
+                          : formatTime(item.expires_at)}
+                      </td>
                       <td>{formatTime(item.created_at)}</td>
                       <td>{item.created_by}</td>
                       <td>

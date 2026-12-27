@@ -11,8 +11,8 @@ Spec: TS §3.2 (enrolment, approval, token check, rotation), §2.3 (token table)
 
 ## Enrolment tokens (`bse_`)
 
-- Only an admin creates and revokes them (CRUD `/enrollment-tokens`), from a TOTP session: `max_uses` 1–10,000 (default 1 = single use), a required expiry (default 24 h), optional `allowed_cidrs` (NULL = any source), `auto_approve` default off. A token may be shared by many installs, for example in an org install script; a multi-use token should have `max_uses` = expected host count and `allowed_cidrs` set (UI hint, not a hard rule).
-- Creating a token with `auto_approve` or more than 100 uses alerts. More than `enrolment_alert_per_hour` enrolments on one token alerts.
+- Only an admin creates and revokes them (CRUD `/enrollment-tokens`), from a TOTP session: `max_uses` 1–10,000 (default 1 = single use), an expiry (default 24 h, at most 720 h) or none (owner decision 2026-12-27), optional `allowed_cidrs` (NULL = any source), `auto_approve` default off. A token may be shared by many installs, for example in an org install script; a multi-use token should have `max_uses` = expected host count and `allowed_cidrs` set (UI hint, not a hard rule).
+- Creating a token with `auto_approve`, more than 100 uses or no expiry alerts. More than `enrolment_alert_per_hour` enrolments on one token alerts.
 
 ## `POST /agent/enroll`
 
