@@ -10,7 +10,8 @@
 #                                    installs and enrols the agent        agent-install.md
 #
 # No CA is needed: sink and manager make self-signed certificates when none are
-# given, and the manager and agents record the key they meet first (TS §3.2,
+# given. Agents accept any manager certificate and store none, unless --pin or
+# --ca is given; the manager records the sink's key it meets first (TS §3.2,
 # §5.3). All connections use TLS. --ca and --sink-ca are optional.
 #
 # No password, token or DSN is ever put on a command line or in the
@@ -43,10 +44,13 @@ url_host_port() {
     esac
 }
 
+# first IPv4 address of a name, or nothing; getent fails for an unknown name
+resolve_v4() { { getent ahostsv4 "$1" || true; } | awk 'NR == 1 {print $1}'; }
+
 is_ip() { [[ "$1" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; }
 
 # self-signed certificate for $1 (DNS name or IP address) into $2 (cert) and
-# $3 (key); an existing key is kept, so agents that recorded it stay connected
+# $3 (key); an existing key is kept, so agents with a key pin stay connected
 make_self_signed() {
     local san="DNS:$1"
     if is_ip "$1"; then san="IP:$1"; fi
@@ -58,16 +62,16 @@ make_self_signed() {
         -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" >"$2"
 }
 
-# SHA-256 of the certificate's public key, as agents record and pin it
+# SHA-256 of the certificate's public key, as agents pin it and the manager records the sink's
 spki_sha256() { openssl x509 -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1; }
 
-# Stops when certificate $2 has another key than the installed $1: agents that
-# recorded the installed key would refuse the manager. $3 not empty: allowed.
+# Stops when certificate $2 has another key than the installed $1: agents with
+# a key pin, and 0.8.0 agents, would refuse the manager. $3 not empty: allowed.
 check_key_kept() {
     [ -s "$1" ] || return 0
     [ "$(spki_sha256 <"$1")" != "$(spki_sha256 <"$2")" ] || return 0
-    [ -n "$3" ] || die "$2 has a new key; agents that recorded the current one would refuse this manager. Get a certificate for the current key (manager-operations.md section 2), or pass --replace-key"
-    info "new manager key: set manager_spki_sha256 on every enrolled agent to $(spki_sha256 <"$2")"
+    [ -n "$3" ] || die "$2 has a new key; agents pinned to the current one, and 0.8.0 agents, would refuse this manager. Get a certificate for the current key (manager-operations.md section 2), or pass --replace-key"
+    info "new manager key: set manager_spki_sha256 on every pinned or 0.8.0 agent to $(spki_sha256 <"$2")"
 }
 
 # PEM certificate served at $1:$2, or nothing
@@ -623,7 +627,7 @@ SQL
     case "$sink" in
         syslog+tls://*) info "on the sink host: sudo grep -c '\"action\":\"auth.login\"' /var/log/bitscan-audit.log" ;;
     esac
-    info "manager key (agents record it; optional --pin): $(spki_sha256 <"$SECRETS/tls.crt")"
+    info "manager key (for the optional --pin on agents): $(spki_sha256 <"$SECRETS/tls.crt")"
     info "on each agent host: sudo $PROG agent --host $name --port $port --release-dir DIR"
 }
 
@@ -634,12 +638,17 @@ AGENT_CA=/etc/bitscan/ca.pem
 AGENT_YAML=/etc/bitscan/agent.yaml
 INSTALL_ENV=/etc/bitscan/install.env
 
+# The agent package is installed and configured, and has its agent.yaml
+pkg_installed() {
+    [ -e "$AGENT_YAML" ] && dpkg-query -W -f='${Status}' bitscan-agent 2>/dev/null | grep -q 'ok installed'
+}
+
 # Stops when the installed agent.yaml has another value than $2 for key $1
 check_agent_yaml() {
     local have
     have="$(sed -n "s/^$1:[[:space:]]*//p" "$AGENT_YAML" | tr -d "'\"" | sed 's/[[:space:]]*#.*//; s/[[:space:]]*$//')"
     [ "$have" = "$2" ] ||
-        die "the agent is already installed and $AGENT_YAML has $1 '$have', not '$2'. Edit it (sudoedit $AGENT_YAML), restart bitscan-agent, then run this again if the host still needs a new token"
+        die "this host already has an $AGENT_YAML, with $1 '$have', not '$2'. Edit it (sudoedit $AGENT_YAML), restart bitscan-agent if it is installed, then run this again if the host still needs a new token"
 }
 
 mode_agent() {
@@ -660,9 +669,9 @@ Usage: sudo $PROG agent --host ADDRESS [--port 8443] --release-dir DIR
            [--pin 64-HEX] [--ca manager-ca.pem] [--manager-ip ADDR] [--token-file FILE]
 
 --host is the manager's IP address or name; no certificate or CA file is
-needed. The agent records the manager's key on its first connection and accepts
-no other key later. --pin checks the first connection too. --ca verifies the
-manager by its CA instead.
+needed. The agent accepts any manager certificate and stores none, so whoever
+can intercept the connection can pose as the manager. --pin accepts only that
+manager key. --ca verifies the manager by its CA.
 
 Checks the host, makes sure the manager's name resolves (--manager-ip adds an
 /etc/hosts line when it does not), installs the CA, if given, as $AGENT_CA,
@@ -727,7 +736,7 @@ EOF
 
     step "Manager name $host"
     local resolved
-    resolved="$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}')"
+    resolved="$(resolve_v4 "$host")"
     if [ -z "$resolved" ]; then
         [ -n "$manager_ip" ] || die "$host does not resolve; pass --manager-ip or add it to DNS"
         printf '%s %s\n' "$manager_ip" "$host" >>/etc/hosts
@@ -775,7 +784,7 @@ EOF
         info "manager key matches the pin"
     elif [ -z "$ca" ]; then
         info "manager key: $served"
-        info "compare it with the key shown when the manager was installed; the agent trusts it from its first connection"
+        info "the agent does not check it; pass --pin or --ca to have it checked on every connection"
     fi
     ready="$(curl -sS "${curl_ca[@]}" "$url/readyz" 2>&1 || true)"
     [ "$ready" = '{"status":"ok"}' ] || die "manager readyz answered '$ready'"
@@ -792,18 +801,19 @@ EOF
     info "$deb matches SHA256SUMS"
     local installed="" deb_version
     deb_version="$(dpkg-deb -f "$release/$deb" Version)"
-    if [ -e /etc/bitscan/agent.yaml ]; then
+    if pkg_installed; then
         installed="$(dpkg-query -W -f='${Status} ${Version}' bitscan-agent 2>/dev/null | sed -n 's/^.* ok installed //p')"
     fi
     if [ -z "$ca" ] && before_0_8 "${installed:-$deb_version}" && [ -z "$TLS_VERIFIED" ]; then
         die "agent ${installed:-$deb_version} needs the manager's CA; use release 0.8.0 or later (on an installed host upgrade it first, agent-install.md section 6), or pass --ca"
     fi
-    if [ -n "$installed" ]; then
-        # Re-enrolling changes only the token, never agent.yaml
+    if [ -e "$AGENT_YAML" ]; then
+        # An agent.yaml, also one that apt remove left, is kept: the package
+        # then takes only a new token
         check_agent_yaml manager_url "$url"
         if [ -n "$ca" ]; then check_agent_yaml ca_file "$AGENT_CA"; fi
         if [ -n "$pin" ]; then check_agent_yaml manager_spki_sha256 "$pin"; fi
-        [ "$installed" = "$deb_version" ] ||
+        [ -z "$installed" ] || [ "$installed" = "$deb_version" ] ||
             info "note: agent $installed stays installed; upgrade it to $deb_version with agent-install.md section 6"
     fi
 
@@ -830,9 +840,9 @@ EOF
     rm -f "$INSTALL_ENV"
     install -o root -g root -m 0600 /dev/null "$INSTALL_ENV"
     local reenrol=no
-    if [ -e /etc/bitscan/agent.yaml ] && dpkg-query -W -f='${Status}' bitscan-agent 2>/dev/null | grep -q 'ok installed'; then
-        reenrol=yes
-        # On an installed host the file may hold only the new token
+    if pkg_installed; then reenrol=yes; fi
+    if [ -e "$AGENT_YAML" ]; then
+        # The package then accepts only the new token
         printf 'ENROL_TOKEN=%s\n' "$token" >"$INSTALL_ENV"
     else
         {

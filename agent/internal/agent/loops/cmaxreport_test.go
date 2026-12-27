@@ -17,7 +17,7 @@ func TestEveryCheckOfTheReportParses(t *testing.T) {
 	}
 	report := string(raw)
 	want := len(regexp.MustCompile(`(?m)^(PASS|FAIL|WARNING|SKIPPED|INFO)\s+.*\[[A-Za-z0-9_.-]+\]\s*$`).FindAllString(report, -1))
-	got := parseCmaxChecks(report)
+	got := parseCmaxChecks(raw)
 	if len(got) != want || want < 50 {
 		t.Fatalf("%d checks parsed, %d in the report", len(got), want)
 	}
@@ -27,10 +27,29 @@ func TestEveryCheckOfTheReportParses(t *testing.T) {
 			t.Errorf("%s: %q", id, text)
 		}
 	}
-	if parseCmaxHeader("no block") != "MISSING no target block in the report" {
+	if parseCmaxHeader([]byte("no block")) != "MISSING no target block in the report" {
 		t.Error("header without a block")
 	}
-	if cmaxErrorLine("x\ncmax: error: boom\n", 2) != "cmax: error: boom" || cmaxErrorLine("", 124) != "cmax exited 124" {
+	if cmaxErrorLine(findCmaxError([]byte("x\ncmax: error: boom\n")), 2) != "cmax: error: boom" || cmaxErrorLine("", 124) != "cmax exited 124" {
 		t.Error("error line")
+	}
+}
+
+// A huge line is never copied, and the text rules hold.
+func TestCmaxReportTextRules(t *testing.T) {
+	long := strings.Repeat("é", 100_000)
+	report := "# ClusterMAX audit target\n  host: a\n  mode: k8s\n\n" +
+		"FAIL  one [a.b]\n    Observed: x y\n    text\n\n    References:\n    [1] left out\n    Reproduce: z\n" +
+		"PASS  one again [a.b]\n    Observed: ignored\n" +
+		"SKIPPED  two [c]\n    " + long + "\n    Observed: late\nend\n    not c's"
+	got := parseCmaxChecks([]byte(report))
+	if len(got) != 2 || got["a.b"] != "FAIL observed=x y\ntext\nReproduce: z" {
+		t.Fatalf("%d checks, a.b = %q", len(got), got["a.b"])
+	}
+	if c := got["c"]; !strings.HasPrefix(c, "n/a observed=late\né") || len([]rune(c)) != cmaxReply || strings.ContainsRune(c, '\uFFFD') {
+		t.Fatalf("c = %.60q, %d characters", c, len([]rune(c)))
+	}
+	if h := parseCmaxHeader([]byte(report)); h != "host: a; mode: k8s" {
+		t.Fatalf("header %q", h)
 	}
 }

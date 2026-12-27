@@ -92,6 +92,7 @@ type Run struct {
 	start       time.Time
 	stopOnce    sync.Once
 	stopped     atomic.Bool
+	unreachable atomic.Bool // the last call got no answer, and that was logged
 	pullSec     atomic.Int64
 	maxParallel atomic.Int64
 	maxJobs     atomic.Int64
@@ -175,10 +176,16 @@ func (r *Run) Call(ctx context.Context, req transport.Request) (transport.Respon
 	req.Token = string(r.d.Tokens.Current().Value)
 	req.AgentID = r.d.AgentID
 	resp, err := r.d.Client.Do(ctx, req)
+	if resp.Status != 0 && r.unreachable.Swap(false) {
+		r.log.Info("the manager answers again")
+	}
 	switch resp.Class {
 	case transport.Retry:
-		if transport.IsVerifyError(err) {
+		switch {
+		case transport.IsVerifyError(err):
 			r.log.Error("the manager's certificate or key pin failed verification; nothing was sent; retried with back-off", "route", req.Op.String())
+		case err != nil && ctx.Err() == nil && !r.unreachable.Swap(true):
+			r.log.Warn("no answer from the manager; retried with back-off, logged once until it answers", "reason", transport.Reason(err))
 		}
 	case transport.Stop:
 		r.Stop(resp.Problem.Type)

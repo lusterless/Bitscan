@@ -101,13 +101,13 @@ linters:
         linters:
           - gosec
         text: G204
-      # Owner decision 2026-12-26 (TS §3.2): without ca_file the manager is
-      # trusted by its key, checked in VerifyConnection. Only this one file.
-      - path: ^internal/agent/transport/firstuse\.go$
+      # Owner decision 2026-12-27: without ca_file the manager's certificate
+      # is not checked, unless a pin is set. Only this one file.
+      - path: ^internal/agent/transport/nocafile\.go$
         linters:
           - forbidigo
         text: never skip manager certificate verification
-      - path: ^internal/agent/transport/firstuse\.go$
+      - path: ^internal/agent/transport/nocafile\.go$
         linters:
           - gosec
         text: G402

@@ -16,12 +16,12 @@ Template: bitscan/ca_file
 Type: string
 Description: CA bundle for the manager certificate (optional):
  Path to the CA bundle that signed the manager's certificate, for a
- private manager. Leave it empty if you have none: the agent then records
- the manager's key on its first connection and accepts no other key later.
+ private manager. Leave it empty if you have none: the agent then
+ accepts any manager certificate, unless a key pin is set.
 
 Template: bitscan/manager_spki_sha256
 Type: string
 Description: Pin of the manager public key (optional):
  SHA-256 of the DER SubjectPublicKeyInfo of the manager's certificate, as
- 64 hexadecimal characters. With a pin the first connection is checked
- too. Leave it empty for no pin.
+ 64 hexadecimal characters. With a pin the agent accepts only that
+ key, on every connection. Leave it empty to accept any.

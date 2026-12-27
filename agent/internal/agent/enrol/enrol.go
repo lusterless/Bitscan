@@ -1,6 +1,7 @@
 // Package enrol makes the start-up decision of #81 (c) and enrols the host
-// with the manager (TS §3.2 steps 2–4, §6.5 Enrol). Nothing here logs; the
-// caller logs the returned errors, which never hold a token.
+// with the manager (TS §3.2 steps 2–4, §6.5 Enrol). Failed
+// attempts that are retried are logged here; the caller logs the returned
+// errors. Neither ever holds a token.
 package enrol
 
 import (
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -57,7 +59,7 @@ type Store interface {
 
 // Enroller holds what enrolment needs. Client, Store, MachineID and
 // AgentVersion are required; a nil Clock, Backoff or Hostname, or an empty
-// OSReleasePath, takes its production default.
+// OSReleasePath, takes its production default. A nil Log logs nothing.
 type Enroller struct {
 	Client        Doer
 	Store         Store
@@ -67,6 +69,7 @@ type Enroller struct {
 	Backoff       *schedule.Backoff
 	Hostname      func() (string, error)
 	OSReleasePath string
+	Log           *slog.Logger
 }
 
 // Result is the identity the loops run with. Status is the enrol answer's
@@ -124,6 +127,21 @@ func (e *Enroller) Start(ctx context.Context) (Result, error) {
 	return Result{AgentID: id, Token: tok}, nil
 }
 
+// logRetry says why an attempt failed, so a wrong address, a blocked port or a
+// wrong pin shows in the journal. Back-off keeps it to one line per 5 minutes
+// or so. Only fixed words are logged, never an error's own text.
+func (e *Enroller) logRetry(status int, err error) {
+	switch {
+	case e.Log == nil:
+	case transport.IsVerifyError(err):
+		e.Log.Error("enrolment: the manager's certificate or key pin failed verification; nothing was sent; retried with back-off")
+	case err != nil:
+		e.Log.Warn("enrolment: no answer from the manager; retried with back-off", "reason", transport.Reason(err))
+	default:
+		e.Log.Warn("enrolment: the manager did not accept the request yet; retried with back-off", "status", status)
+	}
+}
+
 // enrol calls the manager until it answers. 429, 5xx, network errors (a lost
 // answer, #76) and 403 pending_approval are retried with back-off, sending
 // the same token and body each time; a 401 returns ErrStop; any other answer
@@ -151,6 +169,7 @@ func (e *Enroller) enrol(ctx context.Context, bse string) (Result, error) {
 		case transport.Stop:
 			return Result{}, ErrStop
 		case transport.Retry, transport.Wait:
+			e.logRetry(resp.Status, err)
 			if err := schedule.Sleep(ctx, clock, bo.Next()); err != nil {
 				return Result{}, fmt.Errorf("enrol: %w", err)
 			}

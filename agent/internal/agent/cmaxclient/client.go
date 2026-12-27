@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"bitscan.local/agent/internal/agent/wire"
+	"bitscan.local/agent/internal/redact"
 )
 
 // Socket is the helper's socket, created by cmax-helper.socket (TS §3.8).
@@ -28,7 +29,9 @@ const (
 	// AuditLimit is the helper's 4 h limit plus slack for the answer.
 	AuditLimit = 4*time.Hour + 10*time.Minute
 	// MaxFile is the helper's cap per file (TS §3.8).
-	MaxFile   = 64 << 20
+	MaxFile = 64 << 20
+	// spare is the extra capacity onFile gets to redact a file in place.
+	spare     = redact.GrowthLimit
 	maxHeader = 64 << 10
 	seals     = unix.F_SEAL_SEAL | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE
 )
@@ -66,7 +69,8 @@ type Answer struct {
 type Client struct{ Socket string }
 
 // Audit sends req, with kubeconfig in a sealed memfd when it is not nil, and
-// calls onFile for each file of the answer with exactly its bytes. It
+// calls onFile for each file of the answer with exactly its bytes, which
+// onFile may change but not keep: the next file reuses the buffer. It
 // returns a *Failure when the helper did not answer with a run, ctx.Err()
 // when the agent stops, or onFile's error.
 func (c *Client) Audit(ctx context.Context, req Request, kubeconfig []byte, onFile func(FileInfo, []byte) error) (Answer, error) {
@@ -110,11 +114,17 @@ func (c *Client) Audit(ctx context.Context, req Request, kubeconfig []byte, onFi
 	if wire.DecodeStrict(head, &ans) != nil || len(ans.Files) > 4 {
 		return Answer{}, &Failure{Word: "protocol"}
 	}
+	var largest int64
 	for _, f := range ans.Files {
 		if f.Size < 0 || f.Size > MaxFile {
 			return Answer{}, &Failure{Word: "protocol"}
 		}
-		buf := make([]byte, f.Size)
+		largest = max(largest, f.Size)
+	}
+	// One buffer for every file: the agent's memory limit holds only one.
+	whole := make([]byte, largest+spare)
+	for _, f := range ans.Files {
+		buf := whole[:f.Size]
 		if _, err := io.ReadFull(br, buf); err != nil {
 			return Answer{}, c.broken(ctx, err)
 		}

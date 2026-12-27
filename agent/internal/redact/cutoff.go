@@ -14,6 +14,17 @@ var (
 // it, and everything after it to the end of the buffer, become one Marker. A
 // BEGIN followed by an END is left to the patterns.
 func cutOff(b []byte) []byte {
+	start := cutStart(b)
+	if start < 0 {
+		return b
+	}
+	out := make([]byte, 0, start+len(Marker))
+	out = append(out, b[:start]...)
+	return append(out, Marker...)
+}
+
+// cutStart is where cutOff cuts, or -1.
+func cutStart(b []byte) int {
 	// lastEnd is the start of the last END marker. Each search resumes one
 	// byte after the previous start, so an END that overlaps the one before
 	// is found too; the markers hold no assertion, so searching a sub-slice
@@ -30,10 +41,7 @@ func cutOff(b []byte) []byte {
 	// no END after it, so the search starts right after the END's start.
 	loc := keyBegin.FindIndex(b[lastEnd+1:])
 	if loc == nil {
-		return b
+		return -1
 	}
-	start := lastEnd + 1 + loc[0]
-	out := make([]byte, 0, start+len(Marker))
-	out = append(out, b[:start]...)
-	return append(out, Marker...)
+	return lastEnd + 1 + loc[0]
 }
