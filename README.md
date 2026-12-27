@@ -6,7 +6,7 @@ Bitscan inventories your Ubuntu endpoints and runs compliance checks written in 
 
 | | |
 |---|---|
-| **Current release** | manager `0.8.0`, agent package `0.8.0-1` |
+| **Current release** | manager `0.8.1`, agent package `0.8.1-1` |
 | **Manager host** | Ubuntu 24.04, amd64 |
 | **Agent hosts** | Ubuntu 22.04 or 24.04, amd64, cgroup v2 |
 
@@ -107,8 +107,8 @@ The commands below use the script. Each script mode runs the matching runbook se
 
 From the release page, download into one folder:
 
-- Manager: `bitscan_manager-0.8.0-py3-none-any.whl`, `bitscan-manager-0.8.0-requirements.txt` and the four unit files (`bitscan-manager.service`, `bitscan-manager-migrate.service`, `bitscan-manager-maintain.service`, `bitscan-manager-maintain.timer`).
-- Agent: `bitscan-agent_0.8.0-1_amd64.deb`.
+- Manager: `bitscan_manager-0.8.1-py3-none-any.whl`, `bitscan-manager-0.8.1-requirements.txt` and the four unit files (`bitscan-manager.service`, `bitscan-manager-migrate.service`, `bitscan-manager-maintain.service`, `bitscan-manager-maintain.timer`).
+- Agent: `bitscan-agent_0.8.1-1_amd64.deb`.
 
 Copy the `SHA256SUMS` **text from the release notes** into a file named `SHA256SUMS` next to them. Do not use the `SHA256SUMS` file attached to the release: it comes from the same host as the downloads.
 
@@ -120,7 +120,7 @@ There is no signed APT repository, so this check is the only verification.
 
 ### 2. Certificates (optional)
 
-**Skip this step for the simple setup.** All connections use TLS, but no CA is needed: the manager and the sink make self-signed certificates, and the manager and agents record the key they meet on their first connection and accept no other later. Browsers show a warning for a self-signed certificate.
+**Skip this step for the simple setup.** All connections use TLS, but no CA is needed: the manager and the sink make self-signed certificates, agents accept whatever certificate the manager shows and store nothing, and the manager records the sink's key on its first connection. Browsers show a warning for a self-signed certificate.
 
 For a web UI without a browser warning, use a certificate from your organisation's CA, or make a lab CA **on your workstation, not on a Bitscan host**:
 
@@ -198,13 +198,13 @@ Sensitive actions (approving hosts, creating tokens, managing users) need this T
 
 ### 7. Install an agent
 
-On each agent host, as root, with `bitscan-agent_0.8.0-1_amd64.deb` and `SHA256SUMS` in `release/`:
+On each agent host, as root, with `bitscan-agent_0.8.1-1_amd64.deb` and `SHA256SUMS` in `release/`:
 
 ```sh
 sudo deploy/scripts/bitscan-setup.sh agent --host <manager address> --release-dir release/
 ```
 
-It checks the host and the manager's TLS, verifies the `.deb`, and installs it. The token is asked at a **hidden prompt**. Options: `--port` if the manager does not use 8443, `--pin <64-hex>` checks the manager's key on the first connection too, `--ca manager-ca.pem` verifies the manager by its CA instead, `--token-file FILE` reads the token from a file you then delete, `--manager-ip ADDR` adds an `/etc/hosts` line if the name does not resolve.
+It checks the host and the manager's TLS, verifies the `.deb`, and installs it. The token is asked at a **hidden prompt**. Options: `--port` if the manager does not use 8443, `--pin <64-hex>` makes the agent accept only that manager key, `--ca manager-ca.pem` makes it verify the manager by its CA (without either, the manager is not checked), `--token-file FILE` reads the token from a file you then delete, `--manager-ip ADDR` adds an `/etc/hosts` line if the name does not resolve.
 
 > Hosts cloned from one image share `/etc/machine-id` and enrol as a re-enrolment of the first. Regenerate it on each clone **before** installing, and never install the agent in the template image ([`agent-install.md`](deploy/runbooks/agent-install.md) section 1).
 

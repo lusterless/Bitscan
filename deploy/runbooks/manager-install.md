@@ -22,7 +22,7 @@ This runbook installs one manager on a fresh host: what it depends on (its TLS c
 
 The manager serves HTTPS only, with one server certificate. Choose one of three:
 
-- **Self-signed (simplest).** Agents need only the manager's IP address: they record its key when they enrol. Browsers show a warning until they trust the certificate. `bitscan-setup.sh manager` makes this certificate when you give no `--cert`. By hand, for the manager's own address:
+- **Self-signed (simplest).** Agents need only the manager's IP address: they do not check its certificate. Browsers show a warning until they trust the certificate. `bitscan-setup.sh manager` makes this certificate when you give no `--cert`. By hand, for the manager's own address:
 
   ```sh
   (umask 077 && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
@@ -32,7 +32,7 @@ The manager serves HTTPS only, with one server certificate. Choose one of three:
   cp manager.crt manager-ca.pem    # for the curl check in section 9
   ```
 
-  Keep the key when you renew: agents that recorded it refuse any other.
+  Keep the key when you renew: agents with a key pin refuse any other.
 - **From your organisation's CA**, or **from a private CA**, as below. Browsers that trust the CA show no warning.
 
 **From your organisation's CA.** Create the key and a certificate request on the manager host, then send `manager.csr` to the CA:
@@ -72,7 +72,7 @@ mv mgr.example.key manager.key
 
 Copy `manager.crt`, `manager.key` and `manager-ca.pem` to the manager host, and delete the key's copy from the workstation once section 5 is done. Keep `manager-ca.key` off every Bitscan host.
 
-**What agents need.** Nothing but the manager's address. With a private CA you can also give each agent `manager-ca.pem` as `bitscan/ca_file` (`agent-install.md` section 1), so that its first connection is verified too. Optionally, pin the manager's key with `bitscan/manager_spki_sha256`: the SHA-256 of the DER `SubjectPublicKeyInfo` of the manager's own (leaf) certificate, which is what the agent compares. After section 5, compute it on the manager host:
+**What agents need.** Nothing but the manager's address. With a private CA you can also give each agent `manager-ca.pem` as `bitscan/ca_file` (`agent-install.md` section 1), so that it verifies the manager on every connection; without a CA file or a pin the agent does not check the manager. Optionally, pin the manager's key with `bitscan/manager_spki_sha256`: the SHA-256 of the DER `SubjectPublicKeyInfo` of the manager's own (leaf) certificate, which is what the agent compares. After section 5, compute it on the manager host:
 
 ```sh
 sudo openssl x509 -in /etc/bitscan/secrets/tls.crt -noout -pubkey |
@@ -156,10 +156,10 @@ It must print `Verification: OK`, or a verification error for a self-signed cert
 
 ## 2. Check the release files
 
-Download these files of the release into one folder (for 0.8.0):
+Download these files of the release into one folder (for 0.8.1):
 
-- `bitscan_manager-0.8.0-py3-none-any.whl`
-- `bitscan-manager-0.8.0-requirements.txt`
+- `bitscan_manager-0.8.1-py3-none-any.whl`
+- `bitscan-manager-0.8.1-requirements.txt`
 - `bitscan-manager.service`, `bitscan-manager-migrate.service`, `bitscan-manager-maintain.service`, `bitscan-manager-maintain.timer`
 
 The release page, which is served from a different origin than the download, shows the release's `SHA256SUMS` text in its notes. Copy that text from the release page into a file named `SHA256SUMS` in the same folder. Never use a checksum file fetched from the same host as the files, including the `SHA256SUMS` file attached to the release.
@@ -333,8 +333,8 @@ The last command must print `32`. Don't generate the key again later: a new key 
 
 ```sh
 sudo python3.12 -m venv /opt/bitscan-manager
-sudo /opt/bitscan-manager/bin/pip install --require-hashes --only-binary :all: -r bitscan-manager-0.8.0-requirements.txt
-sudo /opt/bitscan-manager/bin/pip install --no-deps --no-index ./bitscan_manager-0.8.0-py3-none-any.whl
+sudo /opt/bitscan-manager/bin/pip install --require-hashes --only-binary :all: -r bitscan-manager-0.8.1-requirements.txt
+sudo /opt/bitscan-manager/bin/pip install --no-deps --no-index ./bitscan_manager-0.8.1-py3-none-any.whl
 sudo ln -sfn /opt/bitscan-manager/bin/bitscan-manager /usr/bin/bitscan-manager
 bitscan-manager --help
 sudo find /opt/bitscan-manager ! -type l -perm /022

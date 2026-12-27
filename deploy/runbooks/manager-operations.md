@@ -40,8 +40,8 @@ This runbook covers a manager installed with `manager-install.md`: the venv `/op
    The migration must return without an error, and its log ends with the new head revision id. The manager starts listening a moment after `systemctl start` returns, so the loop tries `curl` up to 10 times, a second apart. `curl` must print `{"status":"ok"}`; a 503 with `migrations` means the migration did not run. Agents keep their tokens: while the manager is down they retry with back-off, and they need no re-enrolment.
 5. Upgrade the agents with `agent-install.md` section 6.
 
-**Compatibility:** a manager supports agents of its own version and the one before, and an agent supports a manager of its own version and the one before. For release 0.8.0 (manager `0.8.0`, agent package `0.8.0-1`, git tag `v0.8.0`): manager 0.8.0 supports agents `0.8.0-1` and `0.7.0-1`, and agent `0.8.0-1` supports managers 0.8.0 and 0.7.0. Manager 0.8.0 adds no migration. Agents and the audit sink no longer need a CA; an upgraded manager keeps requiring a sink certificate that verifies (`manager-install.md` section 1.2). Sign-in asks for the TOTP code on a second page. Manager 0.7.0 encrypts TOTP seeds and kubeconfigs with its data key and adds no migration; upgrading from 0.6.0 needs the one-time steps below. The agent fixes the plugin sandbox: in 0.5.5 to 0.6.0 a plugin could write to `/usr`, `/run`, `/sys` and `/dev` on the host, and now they are read-only. It also lets plugins use the device names of newer NVIDIA drivers. Manager 0.6.0 added migration `m0008` (ClusterMAX scans: `scan.clustermax`, the job kind `cluster_audit`, and the `kubeconfig`, `kubeconfig_fetch`, `cluster_audit_run` and `scan_file` tables) and sends ClusterMAX scans only to agents `0.6.0-1` or later that report `scanner`. Manager 0.5.7 had the same code and migrations as 0.5.0; agents `0.5.6-1` and `0.5.7-1` change only the ClusterMAX collector; agent `0.5.5-1` fixes the runner start of `0.5.4-1`; agent `0.5.4-1` widens the runner sandbox (TS §8.1); agent `0.5.2-1` added the `jq` dependency; agent `0.5.1-1` turns on the `bitscan-capread` helper on every host. Manager 0.5.0 added migration `m0007` (the `scan_job.cancel_reason` column and the `max_parallel_jobs` setting). It sends `max_parallel_jobs` only to agents `0.5.0-1` or later; agents `0.4.1-1` keep running one job at a time. Agent `0.5.0-1` with manager 0.4.1 runs up to 2 jobs at once (its `agent.yaml` default) and still never runs one policy twice at the same time. So between step 4 and the end of step 5, hosts still on the previous agent version keep enrolling, sending heartbeats, uploading inventory and running scans as before.
-- Manager 0.8.0 does not support agents `0.6.0-1` or older. Upgrade them to `0.7.0-1` or later before step 2 (see the query below).
+**Compatibility:** a manager supports agents of its own version and the one before, and an agent supports a manager of its own version and the one before. For release 0.8.1 (manager `0.8.1`, agent package `0.8.1-1`, git tag `v0.8.1`): manager 0.8.1 supports agents `0.8.1-1` and `0.8.0-1`, and agent `0.8.1-1` supports managers 0.8.1 and 0.8.0. Manager 0.8.1 adds no migration. Agents and the audit sink no longer need a CA; an upgraded manager keeps requiring a sink certificate that verifies (`manager-install.md` section 1.2). Sign-in asks for the TOTP code on a second page. Manager 0.7.0 encrypts TOTP seeds and kubeconfigs with its data key and adds no migration; upgrading from 0.6.0 needs the one-time steps below. The agent fixes the plugin sandbox: in 0.5.5 to 0.6.0 a plugin could write to `/usr`, `/run`, `/sys` and `/dev` on the host, and now they are read-only. It also lets plugins use the device names of newer NVIDIA drivers. Manager 0.6.0 added migration `m0008` (ClusterMAX scans: `scan.clustermax`, the job kind `cluster_audit`, and the `kubeconfig`, `kubeconfig_fetch`, `cluster_audit_run` and `scan_file` tables) and sends ClusterMAX scans only to agents `0.6.0-1` or later that report `scanner`. Manager 0.5.7 had the same code and migrations as 0.5.0; agents `0.5.6-1` and `0.5.7-1` change only the ClusterMAX collector; agent `0.5.5-1` fixes the runner start of `0.5.4-1`; agent `0.5.4-1` widens the runner sandbox (TS §8.1); agent `0.5.2-1` added the `jq` dependency; agent `0.5.1-1` turns on the `bitscan-capread` helper on every host. Manager 0.5.0 added migration `m0007` (the `scan_job.cancel_reason` column and the `max_parallel_jobs` setting). It sends `max_parallel_jobs` only to agents `0.5.0-1` or later; agents `0.4.1-1` keep running one job at a time. Agent `0.5.0-1` with manager 0.4.1 runs up to 2 jobs at once (its `agent.yaml` default) and still never runs one policy twice at the same time. So between step 4 and the end of step 5, hosts still on the previous agent version keep enrolling, sending heartbeats, uploading inventory and running scans as before.
+- Manager 0.8.1 does not support agents `0.7.0-1` or older. Upgrade them to `0.8.0-1` or later before step 2 (see the query below).
 - Upgrading a manager from 0.2.0 to 0.3.0 or later signs web UI users out once (their old in-memory sessions are gone); from then on they stay signed in across reloads.
 - An agent more than one version behind the new manager is not supported by it. Before step 2, list the agent versions in the fleet (on the database host), and upgrade any such host to at least the version before the new one first:
 
@@ -49,7 +49,7 @@ This runbook covers a manager installed with `manager-install.md`: the venv `/op
   sudo -u postgres psql -X -d bitscan -c "SELECT agent_version, count(*) FROM agent WHERE status <> 'decommissioned' GROUP BY agent_version ORDER BY count(*) DESC"
   ```
 
-- Pre-release agent builds (`X.Y.Z~preN-1`, for example `0.2.0~pre2-1`) are not supported by any manager; upgrade them to a release (`0.8.0-1`, `agent-install.md` section 6).
+- Pre-release agent builds (`X.Y.Z~preN-1`, for example `0.2.0~pre2-1`) are not supported by any manager; upgrade them to a release (`0.8.1-1`, `agent-install.md` section 6).
 
 ### One-time: upgrading from a release that used OpenBao
 
@@ -119,9 +119,9 @@ sudo systemctl restart bitscan-manager
 
 Copying onto the existing files keeps their owner (`root:root`) and mode 0600. Delete your working copy of the key afterwards. A restart takes a few seconds; agents retry with back-off. If the service doesn't come back (`systemctl is-active bitscan-manager`), `sudo journalctl -u bitscan-manager` names the problem, for example a certificate and key that don't match.
 
-Agents that recorded the manager's key when they enrolled (the default without a CA file or a publicly trusted certificate), and agents pinned with `bitscan/manager_spki_sha256`, accept the new certificate only if it keeps the same key. Renew with the same key where you can. With a new key, each of these agents stops reaching the manager until `manager_spki_sha256` is set to the new key (`agent-install.md` section 7), so plan that change with the certificate replacement.
+Agents without a CA file or a key pin accept any new certificate. Agents pinned with `bitscan/manager_spki_sha256`, and agents still on 0.8.0 (which recorded the key when they enrolled), accept it only if it keeps the same key. Renew with the same key where you can. With a new key, upgrade the 0.8.0 agents first and set `manager_spki_sha256` on pinned agents to the new key (`agent-install.md` section 7).
 
-**Move the web UI from a self-signed certificate to one from a CA**, so that browsers show no warning. Keep the manager's key, and no agent needs a change: agents check the recorded key, not the name or the issuer. On the manager host, make a request from the existing key:
+**Move the web UI from a self-signed certificate to one from a CA**, so that browsers show no warning. Agents without a CA file or a key pin need no change. Keep the manager's key, as below, and pinned agents need none either. On the manager host, make a request from the existing key:
 
 ```sh
 sudo openssl req -new -key /etc/bitscan/secrets/tls.key -subj "/CN=mgr.example" \
@@ -137,7 +137,7 @@ sudo cp new-manager.crt /etc/bitscan/secrets/tls.crt
 sudo systemctl restart bitscan-manager
 ```
 
-Open the web UI by the name in the certificate. A CA service that makes its own key, such as AWS Certificate Manager, can't keep the manager's key: every enrolled agent then needs `manager_spki_sha256` set to the new key first.
+Open the web UI by the name in the certificate. A CA service that makes its own key, such as AWS Certificate Manager, can't keep the manager's key: only pinned agents and agents still on 0.8.0 are affected (above). Behind a load balancer that holds such a certificate, agents need only a `manager_url` that reaches it.
 
 To add the manager's IP addresses to its certificate, so agents can use `https://<ip>` as `manager_url`, follow [`manager-by-ip.md`](manager-by-ip.md).
 
@@ -379,12 +379,12 @@ What `skipped` and the other lines mean:
 
 ## 7. Release checklist
 
-A release changes the version in a release pull request, tests that exact build, and only then gets its tag. Nothing is published before the tag: the `release` workflow refuses a changelog version holding `~`, and it only drafts a release, which a person publishes. The steps for 0.8.0:
+A release changes the version in a release pull request, tests that exact build, and only then gets its tag. Nothing is published before the tag: the `release` workflow refuses a changelog version holding `~`, and it only drafts a release, which a person publishes. The steps for 0.8.1:
 
 1. Check that nothing planned for the release is still open, including the deferred review of the importer's BIT102 command rules and the CIS control numbers in `bits/samples/`.
 2. In a release pull request, set the versions:
-   - `deploy/debian/changelog`: a new top entry `bitscan-agent (0.8.0-1)`, dated after the entry below it, describing the release;
-   - `manager/pyproject.toml` (`version`) and `manager/bitscan_manager/__init__.py` (`__version__`): `0.8.0`;
+   - `deploy/debian/changelog`: a new top entry `bitscan-agent (0.8.1-1)`, dated after the entry below it, describing the release;
+   - `manager/pyproject.toml` (`version`) and `manager/bitscan_manager/__init__.py` (`__version__`): `0.8.1`;
    - the runbooks and `README.md`: replace the pre-release notes with the release, and update **Compatibility** in section 1.
 3. On that pull request's branch, run the end-to-end workflow by hand and wait for it. It must be green: every row of the nightly chain and of the compatibility rows (this manager with the previous release's agent, this agent with the previous release's manager) is PASS. Read the uploaded report, not only the result:
 
@@ -393,13 +393,13 @@ A release changes the version in a release pull request, tests that exact build,
    gh run list --workflow e2e.yml --branch <release branch> --limit 1
    ```
 
-4. Run the `release` workflow by hand with version `0.8.0` on the same branch. It checks that the given version, `pyproject.toml` and the changelog agree, builds the agent package twice and checks both builds are identical, builds the manager files and writes the SHA-256 sums, without creating a release.
+4. Run the `release` workflow by hand with version `0.8.1` on the same branch. It checks that the given version, `pyproject.toml` and the changelog agree, builds the agent package twice and checks both builds are identical, builds the manager files and writes the SHA-256 sums, without creating a release.
 5. Merge the pull request once it is approved and every check is green.
 6. The release owner tags the merge commit and pushes the tag. The `release` workflow then builds the files and creates a draft release:
 
    ```sh
-   git tag -a v0.8.0 -m "Bitscan 0.8.0" <merge commit>
-   git push origin v0.8.0
+   git tag -a v0.8.1 -m "Bitscan 0.8.1" <merge commit>
+   git push origin v0.8.1
    ```
 
 7. Check the draft (the files, and the `SHA256SUMS` text in its notes), then publish it.
