@@ -214,6 +214,17 @@ def without_parallel_jobs(schemas: dict[str, Any]) -> dict[str, Any]:
         if v != {"$ref": "#/components/schemas/ClusterAuditJob"}
     ]
     del out["ResultsRequest"]["properties"]["cmax_run"]
+    # TS §3.2 (owner decision 2026-12-27): an enrolment token may have no
+    # expiry, so these three became nullable and changed in nothing else.
+    for name, key in (
+        ("CreateToken", "expires_in_hours"),
+        ("CreatedToken", "expires_at"),
+        ("TokenItem", "expires_at"),
+    ):
+        prop = out[name]["properties"][key]
+        value, null = prop.pop("anyOf")
+        assert null == {"type": "null"}, name
+        prop.update(value)
     return out
 
 
