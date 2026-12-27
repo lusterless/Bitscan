@@ -6,7 +6,7 @@ bitscan-agent (0.8.2-1) unstable; urgency=medium
   * Supported with manager 0.8.2 and manager 0.8.1. Manager 0.8.2 supports
     agents 0.8.2-1 and 0.8.1-1; upgrade 0.8.0-1 hosts first.
 
- -- Bitdeer-Security <kaiquan.koh@bitdeer.com>  Sun, 27 Dec 2026 12:00:00 +0000
+ -- Bitdeer-Security <kaiquan.koh@bitdeer.com>  Sun, 27 Dec 2026 06:00:00 +0000
 
 bitscan-agent (0.8.1-1) unstable; urgency=medium
 
